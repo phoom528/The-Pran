@@ -295,6 +295,7 @@ local Settings = {
 	ChamsEnabled = true,
 	UseGlobalChams = false,          -- true = ทุกตัวใช้สีรวมด้านล่าง, false = ใช้สีรายตัว
 	MaxHighlights = IS_MOBILE and 16 or 24,
+	ItemsIgnoreLimit = true,         -- ESP สิ่งของ (Area) ไม่นับรวมโควตา MaxLabels/MaxHighlights
 	FillColor = Color3.fromRGB(255, 80, 80),
 	OutlineColor = Color3.fromRGB(255, 255, 255),
 	FillTransparency = 0.5,
@@ -690,17 +691,76 @@ local function lightRestore(prop)
 	end
 end
 
+-- snapshot/คืนค่าของเอฟเฟกต์หลังประมวลผล (ColorCorrection, DepthOfField)
+local EffSnap = setmetatable({}, { __mode = "k" })
+local function effSet(obj, prop, value)
+	local snap = EffSnap[obj]
+	if not snap then
+		snap = {}
+		EffSnap[obj] = snap
+	end
+	if snap[prop] == nil then snap[prop] = obj[prop] end
+	if obj[prop] ~= value then obj[prop] = value end
+end
+
+local function effRestoreAll()
+	for obj, snap in pairs(EffSnap) do
+		if obj.Parent then
+			for prop, v in pairs(snap) do
+				pcall(function() obj[prop] = v end)
+			end
+		end
+		EffSnap[obj] = nil
+	end
+end
+
+-- รายการเอฟเฟกต์ที่ทำให้มืด/เบลอระยะไกล (สแกนใหม่ทุก 1 วินาที)
+local FxList, FxNext = {}, 0
+local function refreshFx()
+	table.clear(FxList)
+	local function scan(root)
+		if not root then return end
+		for _, d in ipairs(root:GetDescendants()) do
+			if d:IsA("ColorCorrectionEffect") or d:IsA("DepthOfFieldEffect") then
+				FxList[#FxList + 1] = d
+			end
+		end
+	end
+	scan(Lighting)
+	scan(Workspace.CurrentCamera)
+end
+
+local LightWatching = false
+local FULLBRIGHT_PROPS = {
+	"Brightness", "GlobalShadows", "Ambient", "OutdoorAmbient",
+	"ExposureCompensation", "ColorShift_Top", "ColorShift_Bottom",
+}
+
+local function fullbrightOn()
+	lightSet("Brightness", 2)
+	lightSet("GlobalShadows", false)
+	lightSet("Ambient", FULLBRIGHT_COLOR)
+	lightSet("OutdoorAmbient", FULLBRIGHT_COLOR)
+	lightSet("ExposureCompensation", 0)
+	lightSet("ColorShift_Top", Color3.new(0, 0, 0))
+	lightSet("ColorShift_Bottom", Color3.new(0, 0, 0))
+	for _, fx in ipairs(FxList) do
+		if fx.Parent and fx:IsA("ColorCorrectionEffect") then
+			effSet(fx, "Brightness", 0)
+			effSet(fx, "Contrast", 0)
+			effSet(fx, "TintColor", Color3.new(1, 1, 1))
+		end
+	end
+end
+
 local function applyFullbright()
 	if Settings.Misc.Fullbright then
-		lightSet("Brightness", 2)
-		lightSet("GlobalShadows", false)
-		lightSet("Ambient", FULLBRIGHT_COLOR)
-		lightSet("OutdoorAmbient", FULLBRIGHT_COLOR)
+		refreshFx()
+		FxNext = os.clock() + 1
+		fullbrightOn()
 	else
-		lightRestore("Brightness")
-		lightRestore("GlobalShadows")
-		lightRestore("Ambient")
-		lightRestore("OutdoorAmbient")
+		for _, p in ipairs(FULLBRIGHT_PROPS) do lightRestore(p) end
+		effRestoreAll()
 	end
 end
 
@@ -713,8 +773,21 @@ local function fixAtmosphere(obj)
 	if obj.Glare ~= 0 then obj.Glare = 0 end
 end
 
+local function restoreAtmospheres()
+	for obj, data in pairs(AtmoSnap) do
+		if obj.Parent then
+			obj.Density = data.Density
+			obj.Haze = data.Haze
+			obj.Glare = data.Glare
+		end
+		AtmoSnap[obj] = nil
+	end
+end
+
 local function applyNoFog()
 	if Settings.Misc.NoFog then
+		refreshFx()
+		FxNext = os.clock() + 1
 		lightSet("FogStart", 1e6)
 		lightSet("FogEnd", 1e6)
 		for _, obj in ipairs(Lighting:GetDescendants()) do
@@ -723,14 +796,8 @@ local function applyNoFog()
 	else
 		lightRestore("FogStart")
 		lightRestore("FogEnd")
-		for obj, data in pairs(AtmoSnap) do
-			if obj.Parent then
-				obj.Density = data.Density
-				obj.Haze = data.Haze
-				obj.Glare = data.Glare
-			end
-			AtmoSnap[obj] = nil
-		end
+		restoreAtmospheres()
+		effRestoreAll() -- (ถ้า Fullbright ยังเปิดอยู่ จะถูกตั้งซ้ำในเฟรมถัดไป)
 	end
 end
 
@@ -739,18 +806,20 @@ local function applyMiscLighting()
 	applyNoFog()
 end
 
--- บังคับค่าทุกเฟรมที่ priority ท้ายสุด (ทำงานหลังสคริปต์เกม ก่อนวาดภาพ) -> ไม่กะพริบ
--- ต้นทุนต่ำ: lightSet เขียนเฉพาะตอนค่าต่างจากที่ต้องการ
+-- บังคับค่าทุกเฟรมที่ priority ท้ายสุด (ทำงานหลังสคริปต์เกม ก่อนวาดภาพ)
 local LIGHT_STEP = "phm_LightEnforce"
 local function lightEnforce()
-	if Unloaded then return end
+	if Unloaded or LightWatching then return end
 	local M = Settings.Misc
-	if M.Fullbright then
-		lightSet("Brightness", 2)
-		lightSet("GlobalShadows", false)
-		lightSet("Ambient", FULLBRIGHT_COLOR)
-		lightSet("OutdoorAmbient", FULLBRIGHT_COLOR)
+	if not (M.Fullbright or M.NoFog) then return end
+
+	local now = os.clock()
+	if now >= FxNext then
+		FxNext = now + 1
+		refreshFx()
 	end
+
+	if M.Fullbright then fullbrightOn() end
 	if M.NoFog then
 		lightSet("FogStart", 1e6)
 		lightSet("FogEnd", 1e6)
@@ -761,7 +830,93 @@ local function lightEnforce()
 				if obj.Glare ~= 0 then obj.Glare = 0 end
 			end
 		end
+		for _, fx in ipairs(FxList) do
+			if fx.Parent and fx:IsA("DepthOfFieldEffect") then
+				effSet(fx, "FarIntensity", 0)
+			end
+		end
 	end
+end
+
+-- ดีบักแสง: หยุดบังคับค่าชั่วคราว แล้วบันทึกว่า "เกม" แก้พร็อพเพอร์ตีอะไรบ้าง (นับครั้ง + ค่าแรก/ล่าสุด)
+local function lightWatch(duration)
+	if LightWatching then return end
+	LightWatching = true
+
+	-- คืนค่าที่เราบังคับไว้ เพื่อให้เห็นการเปลี่ยนแปลงดิบของเกม
+	for _, p in ipairs(FULLBRIGHT_PROPS) do lightRestore(p) end
+	lightRestore("FogStart")
+	lightRestore("FogEnd")
+	restoreAtmospheres()
+	effRestoreAll()
+
+	local counts, conns = {}, {}
+	local function track(inst)
+		local ok, c = pcall(function()
+			return inst.Changed:Connect(function(prop)
+				local okv, val = pcall(function() return inst[prop] end)
+				local sval = okv and tostring(val) or "?"
+				local key = inst.ClassName .. "." .. inst.Name .. "." .. tostring(prop)
+				local e = counts[key]
+				if not e then
+					e = { n = 0, first = sval }
+					counts[key] = e
+				end
+				e.n = e.n + 1
+				e.last = sval
+			end)
+		end)
+		if ok and c then conns[#conns + 1] = c end
+	end
+
+	track(Lighting)
+	for _, d in ipairs(Lighting:GetDescendants()) do track(d) end
+	local cam = Workspace.CurrentCamera
+	if cam then
+		for _, d in ipairs(cam:GetDescendants()) do track(d) end
+	end
+
+	notify("ดีบักแสง " .. duration .. " วินาที (หยุดบังคับค่าชั่วคราว)")
+
+	task.delay(duration, function()
+		for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+		LightWatching = false
+
+		local function lp(prop)
+			local ok, v = pcall(function() return Lighting[prop] end)
+			return tostring(ok and v or "?")
+		end
+		local lines = { "[phm lighting watch " .. duration .. "s]" }
+		lines[#lines + 1] = string.format(
+			"Lighting: ClockTime=%s Brightness=%s Exposure=%s Ambient=%s Outdoor=%s Tech=%s FogStart=%s FogEnd=%s",
+			lp("ClockTime"), lp("Brightness"), lp("ExposureCompensation"),
+			lp("Ambient"), lp("OutdoorAmbient"), lp("Technology"), lp("FogStart"), lp("FogEnd"))
+		for _, d in ipairs(Lighting:GetDescendants()) do
+			lines[#lines + 1] = "  Lighting child: " .. d.ClassName .. " '" .. d.Name .. "'"
+		end
+		local cam2 = Workspace.CurrentCamera
+		if cam2 then
+			for _, d in ipairs(cam2:GetDescendants()) do
+				lines[#lines + 1] = "  Camera child: " .. d.ClassName .. " '" .. d.Name .. "'"
+			end
+		end
+
+		local rows = {}
+		for k, e in pairs(counts) do rows[#rows + 1] = { k = k, e = e } end
+		table.sort(rows, function(a, b) return a.e.n > b.e.n end)
+		if #rows == 0 then
+			lines[#lines + 1] = "(ไม่พบการเปลี่ยนแปลงในช่วงนี้ -> ความมืด/กะพริบไม่ได้มาจาก Lighting หรือเอฟเฟกต์ แต่น่าจะเป็น GUI ทับจอ หรือวัตถุในฉาก)"
+		end
+		for i = 1, math.min(#rows, 25) do
+			local r = rows[i]
+			lines[#lines + 1] = string.format("%5dx  %s   %s -> %s", r.e.n, r.k, r.e.first, r.e.last)
+		end
+
+		local text = table.concat(lines, "\n")
+		print(text)
+		if setclipboard then pcall(setclipboard, text) end
+		notify("ดีบักแสงเสร็จ: คัดลอกผลลง clipboard แล้ว (และพิมพ์ใน console)")
+	end)
 end
 
 pcall(function() RunService:UnbindFromRenderStep(LIGHT_STEP) end)
@@ -1061,17 +1216,17 @@ local function collectTargets()
 	local list = {}
 	local seen = {}
 
-	local function add(obj, label, ckey, hasHealth)
+	local function add(obj, label, ckey, hasHealth, priority)
 		if obj and obj.Parent and not seen[obj] then
 			seen[obj] = true
-			list[#list + 1] = { target = obj, name = label, ckey = ckey, hasHealth = hasHealth == true }
+			list[#list + 1] = { target = obj, name = label, ckey = ckey, hasHealth = hasHealth == true, priority = priority == true }
 		end
 	end
 
 	-- 1. พื้นที่/สิ่งของ
 	for _, def in ipairs(AREA_DEFS) do
 		if Settings.Categories.Area or Settings.Items[def.item] then
-			add(findPath(Workspace, def.path), def.name, def.item, false)
+			add(findPath(Workspace, def.path), def.name, def.item, false, true)
 		end
 	end
 
@@ -1159,26 +1314,37 @@ local function espTick()
 	-- 1) คัดเฉพาะที่อยู่ในระยะ (ยังไม่สร้าง GUI)
 	local cands = {}
 	local maxDist = Settings.MaxDistance
+	local ignoreLimit = Settings.ItemsIgnoreLimit
 	for _, item in ipairs(collectTargets()) do
 		local anchor = getAnchorCached(item.target)
 		if anchor then
 			local dist = (anchor.Position - originPos).Magnitude
 			if dist <= maxDist then
-				cands[#cands + 1] = { item = item, anchor = anchor, dist = dist }
+				cands[#cands + 1] = { item = item, anchor = anchor, dist = dist, pri = (ignoreLimit and item.priority == true) }
 			end
 		end
 	end
-	table.sort(cands, function(a, b) return a.dist < b.dist end)
+	-- สิ่งของ (pri) มาก่อนเสมอ แล้วเรียงตามระยะ
+	table.sort(cands, function(a, b)
+		if a.pri ~= b.pri then return a.pri end
+		return a.dist < b.dist
+	end)
 
 	-- 2) สร้าง/อัปเดตเฉพาะ N ตัวที่ใกล้ที่สุด
 	local shown = {}
 	local labelCount, highlightCount = 0, 0
+	local priCount = 0
 	for _, c in ipairs(cands) do
-		if labelCount >= Settings.MaxLabels then break end
+		if c.pri then priCount = priCount + 1 end
+	end
+	-- Roblox แสดง Highlight ได้สูงสุด 31 ตัว: สิ่งของไม่นับโควตา แต่เหลือที่ให้ตัวอื่นเท่าที่เหลือ
+	local hlBudget = math.max(0, math.min(Settings.MaxHighlights, 31 - priCount))
+	for _, c in ipairs(cands) do
+		if not c.pri and labelCount >= Settings.MaxLabels then break end
 		local item, dist = c.item, c.dist
 		local entry = ensureESP(item, c.anchor)
 		if entry then
-			labelCount = labelCount + 1
+			if not c.pri then labelCount = labelCount + 1 end
 			shown[item.target] = true
 
 			local fill, outline = chamColors(item.ckey)
@@ -1209,10 +1375,10 @@ local function espTick()
 				end
 			end
 
-			local canHighlight = Settings.ChamsEnabled and (highlightCount < Settings.MaxHighlights)
+			local canHighlight = Settings.ChamsEnabled and (c.pri or highlightCount < hlBudget)
 			entry.Highlight.Enabled = canHighlight
 			if canHighlight then
-				highlightCount = highlightCount + 1
+				if not c.pri then highlightCount = highlightCount + 1 end
 				entry.Highlight.FillColor = fill
 				entry.Highlight.OutlineColor = outline
 				entry.Highlight.FillTransparency = Settings.FillTransparency
@@ -1635,6 +1801,7 @@ MainTab:Button({ Title = "ล้าง ESP ทั้งหมด (Clear All)", C
 -- Tab: ESP พื้นที่/สิ่งของ
 local AreaTab = Window:Tab({ Title = "ESP พื้นที่/สิ่งของ", Icon = "map-pin" })
 simpleToggle(AreaTab, "เปิด ESP พื้นที่/สิ่งของทั้งหมด", Settings.Categories, "Area")
+simpleToggle(AreaTab, "ESP สิ่งของไม่นับโควตา (ไม่โดนตัดตามจำนวนป้าย/Highlight)", Settings, "ItemsIgnoreLimit")
 itemToggles(AreaTab, AREA_KEYS)
 
 -- Tab: ESP แร่
@@ -1856,6 +2023,10 @@ VelocityTab:Button({
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "sun" })
 featureToggle(MiscTab, "Fullbright", "Fullbright")
 featureToggle(MiscTab, "NoFog", "No Fog")
+MiscTab:Button({
+	Title = "ดีบักแสง 8 วินาที (ดูว่าเกมแก้อะไร + คัดลอกผล)",
+	Callback = function() lightWatch(8) end,
+})
 
 -- Tab: ระบบ
 local SysTab = Window:Tab({ Title = "ระบบ", Icon = "settings" })
