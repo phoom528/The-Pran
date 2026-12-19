@@ -691,7 +691,7 @@ local function lightRestore(prop)
 	end
 end
 
--- snapshot/คืนค่าของเอฟเฟกต์หลังประมวลผล (ColorCorrection, DepthOfField)
+-- snapshot/คืนค่าของเอฟเฟกต์หลังประมวลผล (ColorCorrection, DepthOfField, Atmosphere)
 local EffSnap = setmetatable({}, { __mode = "k" })
 local function effSet(obj, prop, value)
 	local snap = EffSnap[obj]
@@ -714,27 +714,51 @@ local function effRestoreAll()
 	end
 end
 
--- รายการเอฟเฟกต์ที่ทำให้มืด/เบลอระยะไกล (สแกนใหม่ทุก 1 วินาที)
+local LightWatching = false
+local LightGuard = 0        -- จำนวนครั้งที่ reassert จากสัญญาณในเฟรมนี้ (กันวนชนกับสคริปต์เกม)
+local reassert              -- ประกาศล่วงหน้า
+
+local FULLBRIGHT_PROPS = {
+	"Brightness", "GlobalShadows", "Ambient", "OutdoorAmbient",
+	"ExposureCompensation", "ColorShift_Top", "ColorShift_Bottom",
+}
+local FOG_PROPS = { "FogStart", "FogEnd" }
+
+-- เอฟเฟกต์ที่เกมใช้ปรับความมืด/หมอก (สแกนใหม่ทุก 1 วินาที + ผูกสัญญาณให้แก้กลับทันทีที่เกมเขียนทับ)
+local FX_PROPS = {
+	ColorCorrectionEffect = { "Brightness", "Contrast", "TintColor" },
+	DepthOfFieldEffect = { "FarIntensity" },
+	Atmosphere = { "Density", "Haze", "Glare" },
+}
 local FxList, FxNext = {}, 0
+local FxHooked = setmetatable({}, { __mode = "k" })
+
+local function hookFx(fx)
+	if FxHooked[fx] then return end
+	FxHooked[fx] = true
+	for cls, props in pairs(FX_PROPS) do
+		if fx:IsA(cls) then
+			for _, p in ipairs(props) do
+				bind(fx:GetPropertyChangedSignal(p), function() reassert() end)
+			end
+		end
+	end
+end
+
 local function refreshFx()
 	table.clear(FxList)
 	local function scan(root)
 		if not root then return end
 		for _, d in ipairs(root:GetDescendants()) do
-			if d:IsA("ColorCorrectionEffect") or d:IsA("DepthOfFieldEffect") then
+			if d:IsA("ColorCorrectionEffect") or d:IsA("DepthOfFieldEffect") or d:IsA("Atmosphere") then
 				FxList[#FxList + 1] = d
+				hookFx(d)
 			end
 		end
 	end
 	scan(Lighting)
 	scan(Workspace.CurrentCamera)
 end
-
-local LightWatching = false
-local FULLBRIGHT_PROPS = {
-	"Brightness", "GlobalShadows", "Ambient", "OutdoorAmbient",
-	"ExposureCompensation", "ColorShift_Top", "ColorShift_Bottom",
-}
 
 local function fullbrightOn()
 	lightSet("Brightness", 2)
@@ -745,97 +769,92 @@ local function fullbrightOn()
 	lightSet("ColorShift_Top", Color3.new(0, 0, 0))
 	lightSet("ColorShift_Bottom", Color3.new(0, 0, 0))
 	for _, fx in ipairs(FxList) do
-		if fx.Parent and fx:IsA("ColorCorrectionEffect") then
-			effSet(fx, "Brightness", 0)
-			effSet(fx, "Contrast", 0)
-			effSet(fx, "TintColor", Color3.new(1, 1, 1))
+		if fx.Parent then
+			if fx:IsA("ColorCorrectionEffect") then
+				effSet(fx, "Brightness", 0)
+				effSet(fx, "Contrast", 0)
+				effSet(fx, "TintColor", Color3.new(1, 1, 1))
+			elseif fx:IsA("Atmosphere") then
+				effSet(fx, "Haze", 0) -- ฮาซกลางคืนทำให้ฟ้า/ขอบฟ้ามืด
+			end
 		end
 	end
 end
 
-local function applyFullbright()
-	if Settings.Misc.Fullbright then
-		refreshFx()
-		FxNext = os.clock() + 1
-		fullbrightOn()
-	else
-		for _, p in ipairs(FULLBRIGHT_PROPS) do lightRestore(p) end
-		effRestoreAll()
-	end
-end
-
-local function fixAtmosphere(obj)
-	if not AtmoSnap[obj] then
-		AtmoSnap[obj] = { Density = obj.Density, Haze = obj.Haze, Glare = obj.Glare }
-	end
-	if obj.Density ~= 0 then obj.Density = 0 end
-	if obj.Haze ~= 0 then obj.Haze = 0 end
-	if obj.Glare ~= 0 then obj.Glare = 0 end
-end
-
-local function restoreAtmospheres()
-	for obj, data in pairs(AtmoSnap) do
-		if obj.Parent then
-			obj.Density = data.Density
-			obj.Haze = data.Haze
-			obj.Glare = data.Glare
+local function noFogOn()
+	lightSet("FogStart", 1e6)
+	lightSet("FogEnd", 1e6)
+	for _, fx in ipairs(FxList) do
+		if fx.Parent then
+			if fx:IsA("Atmosphere") then
+				effSet(fx, "Density", 0)
+				effSet(fx, "Haze", 0)
+				effSet(fx, "Glare", 0)
+			elseif fx:IsA("DepthOfFieldEffect") then
+				effSet(fx, "FarIntensity", 0)
+			end
 		end
-		AtmoSnap[obj] = nil
 	end
 end
 
-local function applyNoFog()
-	if Settings.Misc.NoFog then
-		refreshFx()
-		FxNext = os.clock() + 1
-		lightSet("FogStart", 1e6)
-		lightSet("FogEnd", 1e6)
-		for _, obj in ipairs(Lighting:GetDescendants()) do
-			if obj:IsA("Atmosphere") then fixAtmosphere(obj) end
-		end
-	else
-		lightRestore("FogStart")
-		lightRestore("FogEnd")
-		restoreAtmospheres()
-		effRestoreAll() -- (ถ้า Fullbright ยังเปิดอยู่ จะถูกตั้งซ้ำในเฟรมถัดไป)
-	end
+local function lightCore()
+	local M = Settings.Misc
+	if M.Fullbright then fullbrightOn() end
+	if M.NoFog then noFogOn() end
 end
 
 local function applyMiscLighting()
-	applyFullbright()
-	applyNoFog()
+	refreshFx()
+	FxNext = os.clock() + 1
+	local M = Settings.Misc
+	if not M.Fullbright then
+		for _, p in ipairs(FULLBRIGHT_PROPS) do lightRestore(p) end
+	end
+	if not M.NoFog then
+		for _, p in ipairs(FOG_PROPS) do lightRestore(p) end
+	end
+	if not (M.Fullbright and M.NoFog) then
+		effRestoreAll() -- (ฝั่งที่ยังเปิดอยู่จะถูกตั้งซ้ำทันทีด้านล่าง)
+	end
+	lightCore()
 end
 
--- บังคับค่าทุกเฟรมที่ priority ท้ายสุด (ทำงานหลังสคริปต์เกม ก่อนวาดภาพ)
-local LIGHT_STEP = "phm_LightEnforce"
-local function lightEnforce()
+-- สัญญาณ: เกมเขียนทับค่าแสง -> แก้กลับทันที (ไม่รอเฟรมถัดไป) มีเพดานต่อเฟรมกันวนชนกัน
+reassert = function()
 	if Unloaded or LightWatching then return end
 	local M = Settings.Misc
 	if not (M.Fullbright or M.NoFog) then return end
+	if LightGuard >= 12 then return end
+	LightGuard = LightGuard + 1
+	safeRun("lighting", lightCore)
+end
 
+for _, p in ipairs(FULLBRIGHT_PROPS) do
+	bind(Lighting:GetPropertyChangedSignal(p), function() reassert() end)
+end
+for _, p in ipairs(FOG_PROPS) do
+	bind(Lighting:GetPropertyChangedSignal(p), function() reassert() end)
+end
+bind(Lighting.DescendantAdded, function(obj)
+	if obj:IsA("ColorCorrectionEffect") or obj:IsA("DepthOfFieldEffect") or obj:IsA("Atmosphere") then
+		FxNext = 0 -- สแกนใหม่ในเฟรมถัดไป (ผูกสัญญาณให้ตัวใหม่)
+		reassert()
+	end
+end)
+
+-- บังคับค่าทุกเฟรมที่ priority ท้ายสุด (อีกชั้นหนึ่งนอกจากสัญญาณด้านบน)
+local LIGHT_STEP = "phm_LightEnforce"
+local function lightEnforce()
+	LightGuard = 0
+	if Unloaded or LightWatching then return end
+	local M = Settings.Misc
+	if not (M.Fullbright or M.NoFog) then return end
 	local now = os.clock()
 	if now >= FxNext then
 		FxNext = now + 1
 		refreshFx()
 	end
-
-	if M.Fullbright then fullbrightOn() end
-	if M.NoFog then
-		lightSet("FogStart", 1e6)
-		lightSet("FogEnd", 1e6)
-		for obj in pairs(AtmoSnap) do
-			if obj.Parent then
-				if obj.Density ~= 0 then obj.Density = 0 end
-				if obj.Haze ~= 0 then obj.Haze = 0 end
-				if obj.Glare ~= 0 then obj.Glare = 0 end
-			end
-		end
-		for _, fx in ipairs(FxList) do
-			if fx.Parent and fx:IsA("DepthOfFieldEffect") then
-				effSet(fx, "FarIntensity", 0)
-			end
-		end
-	end
+	lightCore()
 end
 
 -- ดีบักแสง: หยุดบังคับค่าชั่วคราว แล้วบันทึกว่า "เกม" แก้พร็อพเพอร์ตีอะไรบ้าง (นับครั้ง + ค่าแรก/ล่าสุด)
@@ -845,9 +864,7 @@ local function lightWatch(duration)
 
 	-- คืนค่าที่เราบังคับไว้ เพื่อให้เห็นการเปลี่ยนแปลงดิบของเกม
 	for _, p in ipairs(FULLBRIGHT_PROPS) do lightRestore(p) end
-	lightRestore("FogStart")
-	lightRestore("FogEnd")
-	restoreAtmospheres()
+	for _, p in ipairs(FOG_PROPS) do lightRestore(p) end
 	effRestoreAll()
 
 	local counts, conns = {}, {}
@@ -905,10 +922,10 @@ local function lightWatch(duration)
 		for k, e in pairs(counts) do rows[#rows + 1] = { k = k, e = e } end
 		table.sort(rows, function(a, b) return a.e.n > b.e.n end)
 		if #rows == 0 then
-			lines[#lines + 1] = "(ไม่พบการเปลี่ยนแปลงในช่วงนี้ -> ความมืด/กะพริบไม่ได้มาจาก Lighting หรือเอฟเฟกต์ แต่น่าจะเป็น GUI ทับจอ หรือวัตถุในฉาก)"
+			lines[#lines + 1] = "(ไม่พบการเปลี่ยนแปลงในช่วงนี้)"
 		end
-		for i = 1, math.min(#rows, 25) do
-			local r = rows[i]
+		for i2 = 1, math.min(#rows, 25) do
+			local r = rows[i2]
 			lines[#lines + 1] = string.format("%5dx  %s   %s -> %s", r.e.n, r.k, r.e.first, r.e.last)
 		end
 
@@ -924,12 +941,6 @@ pcall(function()
 	RunService:BindToRenderStep(LIGHT_STEP, Enum.RenderPriority.Last.Value, function()
 		safeRun("lighting", lightEnforce)
 	end)
-end)
-
-bind(Lighting.DescendantAdded, function(obj)
-	if Settings.Misc.NoFog and obj:IsA("Atmosphere") then
-		safeRun("lighting", fixAtmosphere, obj)
-	end
 end)
 
 -- ==================== ESP: HELPERS ====================
