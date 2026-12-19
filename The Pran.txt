@@ -7,6 +7,9 @@
 	- ปุ่มลัดเหลือแค่: เปิด/ปิดเมนู + Unload
 	- NoFall ใหม่: เบรกก่อนถึงพื้น + บล็อก remote + ปิด LocalScript fall + โหมดดีบัก
 	- Mobile: ปุ่ม Fly ขึ้น/ลงบนหน้าจอ, หน้าต่างเล็กลง, ลดภาระ ESP
+	- v2: NoFall เบรกต่อเนื่อง, pattern แคบลง + เพิ่มชื่อเองได้, Keybind ไม่ชนกัน, hook เบาลง,
+		  pin เวอร์ชัน WindUI, สแกนสคริปต์ซ้ำ, ดีบักกรองเฉพาะตกแรง, หยุด dynamic index เมื่อไม่ใช้,
+		  แท็บสี Chams แบบ Dropdown, Fullbright/NoFog ใช้ signal แทนลูป
 ]]
 
 local Players = game:GetService("Players")
@@ -41,13 +44,22 @@ local NAME_CHAMS = "phm_Chams"
 local NAME_LABEL = "phm_Label"
 local NAME_FLYUI = "phm_FlyUI"
 
-local WINDUI_URL = "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"
-local WINDUI_CACHE = "phm_WindUI.lua" -- ลบไฟล์นี้ถ้าต้องการอัปเดต WindUI
+-- pin เวอร์ชัน WindUI (ถ้าแท็กนี้โหลดไม่ได้ จะ fallback ไป latest แบบไม่ cache)
+local WINDUI_TAG = "1.6.64"
+local WINDUI_URL = "https://github.com/Footagesus/WindUI/releases/download/" .. WINDUI_TAG .. "/main.lua"
+local WINDUI_URL_LATEST = "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"
+local WINDUI_CACHE = "phm_WindUI_" .. WINDUI_TAG .. ".lua" -- เปลี่ยน WINDUI_TAG แล้วจะโหลดไฟล์ใหม่เอง
 
 -- NoFall
 local NOFALL_START_SPEED = 25        -- เริ่มเช็กเมื่อตกเร็วกว่านี้
 local NOFALL_SAFE_SPEED = -12        -- ความเร็วที่เบรกให้เหลือเมื่อใกล้พื้น
-local NOFALL_PATTERNS = { "fall", "landdam", "land_dam" } -- ชื่อ remote/LocalScript ที่ถือว่าเป็น "ดาเมจตก"
+-- ชื่อ remote/LocalScript ที่ถือว่าเป็น "ดาเมจตก" (เทียบแบบพิมพ์เล็ก และตัด space/_/- ออกก่อน)
+local NOFALL_PATTERNS = { "falldamage", "falldmg", "takefall", "fallhit", "landdam" }
+local NOFALL_NAMES = {}                  -- ชื่อตรงเป๊ะที่ได้จากโหมดดีบัก เช่น { "FallDamageRemote" }
+local NOFALL_DEBUG_MIN_SPEED = 40        -- โหมดดีบักแจ้งเฉพาะเมื่อตกเร็วกว่านี้
+local NOFALL_RESCAN_INTERVAL = 4         -- วินาที: สแกน LocalScript ดาเมจตกซ้ำขณะเปิด NoFall
+local DYN_IDLE_STOP = 10                 -- วินาที: หยุด dynamic index เมื่อไม่มีเป้าหมายที่ต้องใช้
+local LIGHT_DEBOUNCE = 0.1               -- วินาที: หน่วงการ reapply แสง (กันวนชนกับสคริปต์เกม)
 
 -- ==================== CORE HELPERS ====================
 local Unloaded = false
@@ -127,6 +139,11 @@ local function loadWindUI()
 		if src and writefile then
 			pcall(writefile, WINDUI_CACHE, src)
 		end
+	end
+
+	if not src then
+		warn(TAG .. "โหลด WindUI แท็ก " .. WINDUI_TAG .. " ไม่ได้ -> ลอง latest (ไม่ cache)")
+		src = httpGet(WINDUI_URL_LATEST)
 	end
 
 	if not src then
@@ -321,10 +338,18 @@ for key, color in pairs(DefaultColorOf) do
 end
 
 -- ==================== NOFALL: HOOK / SCRIPTS / DEBUG ====================
+local function normName(name)
+	return (string.lower(tostring(name)):gsub("[%s_%-]", ""))
+end
+
+local NoFallNames = {}
+for _, n in ipairs(NOFALL_NAMES) do NoFallNames[normName(n)] = true end
+
 local function matchesFall(name)
-	local l = string.lower(name)
+	local n = normName(name)
+	if NoFallNames[n] then return true end
 	for _, p in ipairs(NOFALL_PATTERNS) do
-		if string.find(l, p, 1, true) then return true end
+		if string.find(n, p, 1, true) then return true end
 	end
 	return false
 end
@@ -340,7 +365,7 @@ local function installRemoteHook()
 		local old
 		local function handler(self, ...)
 			local hs = env.phm_Hook
-			if hs and hs.enabled then
+			if hs and hs.enabled and (hs.block or hs.logging) then
 				local method = getnamecallmethod()
 				if method == "FireServer" or method == "InvokeServer" then
 					local okc, cn = pcall(function() return self.ClassName end)
@@ -394,11 +419,27 @@ local function restoreFallScripts()
 	end
 end
 
+-- สแกนซ้ำเป็นระยะขณะเปิด NoFall (จับสคริปต์ที่โหลดทีหลัง) + เก็บกวาดสคริปต์ที่ถูกทำลายแล้ว
+task.spawn(function()
+	while not Unloaded do
+		task.wait(NOFALL_RESCAN_INTERVAL)
+		if Unloaded then break end
+		if Settings.Velocity.NoFallDamage then
+			for sc in pairs(DisabledScripts) do
+				if not sc.Parent then DisabledScripts[sc] = nil end
+			end
+			safeRun("fallscripts", scanFallScripts)
+		end
+	end
+end)
+
 local FallRayParams = RaycastParams.new()
 FallRayParams.FilterType = Enum.RaycastFilterType.Exclude
 local LastAirClock = 0
+local PeakFall = 0       -- ความเร็วตกแนวดิ่งที่ติดลบที่สุดในช่วงที่ลอยอยู่ (ไว้ให้โหมดดีบักกรอง)
+local braking = false    -- NoFall: กำลังคุมความเร็วตกอยู่หรือไม่
 
-local function reportFallDamage(drop)
+local function reportFallDamage(drop, peak)
 	local now = os.clock()
 	local names, seenName = {}, {}
 	for i = #HookState.log, 1, -1 do
@@ -420,7 +461,7 @@ local function reportFallDamage(drop)
 	else
 		info = table.concat(names, ", ")
 	end
-	local text = string.format("HP -%d หลังตก | remote: %s", math.floor(drop), info)
+	local text = string.format("HP -%d หลังตกเร็ว %d | remote: %s", math.floor(drop), math.floor(math.abs(peak or 0)), info)
 	print(TAG .. text)
 	notify(string.sub(text, 1, 220))
 end
@@ -580,8 +621,10 @@ local function bindCharacter(char)
 		table.insert(CharConns, hum.HealthChanged:Connect(function(h)
 			local drop = last - h
 			last = h
-			if drop > 0.5 and Settings.NoFallDebug and (os.clock() - LastAirClock) < 1 then
-				reportFallDamage(drop)
+			if drop > 0.5 and Settings.NoFallDebug and (os.clock() - LastAirClock) < 1 and PeakFall < -NOFALL_DEBUG_MIN_SPEED then
+				local peak = PeakFall
+				PeakFall = 0
+				reportFallDamage(drop, peak)
 			end
 		end))
 	end)
@@ -591,6 +634,7 @@ local function onCharacter(char)
 	table.clear(NoclipParts)
 	cleanupFly()
 	Defaults.Walk, Defaults.Jump = nil, nil -- ตัวละครใหม่ = ยังไม่ได้แก้อะไร
+	PeakFall, braking = 0, false
 	LastFlatLook = nil
 	FallRayParams.FilterDescendantsInstances = { char }
 	bindCharacter(char)
@@ -647,7 +691,7 @@ local function lightRestore(prop)
 	end
 end
 
-local function applyMiscLighting()
+local function applyFullbright()
 	if Settings.Misc.Fullbright then
 		lightSet("Brightness", 2)
 		lightSet("GlobalShadows", false)
@@ -659,18 +703,38 @@ local function applyMiscLighting()
 		lightRestore("Ambient")
 		lightRestore("OutdoorAmbient")
 	end
+end
 
+local AtmoHooked = setmetatable({}, { __mode = "k" })
+local scheduleLight -- ประกาศล่วงหน้า (ใช้ในสัญญาณของ Atmosphere)
+
+local function fixAtmosphere(obj)
+	if not AtmoSnap[obj] then
+		AtmoSnap[obj] = { Density = obj.Density, Haze = obj.Haze, Glare = obj.Glare }
+	end
+	if obj.Density ~= 0 then obj.Density = 0 end
+	if obj.Haze ~= 0 then obj.Haze = 0 end
+	if obj.Glare ~= 0 then obj.Glare = 0 end
+end
+
+local function hookAtmosphere(obj)
+	if AtmoHooked[obj] then return end
+	AtmoHooked[obj] = true
+	for _, p in ipairs({ "Density", "Haze", "Glare" }) do
+		bind(obj:GetPropertyChangedSignal(p), function()
+			if Settings.Misc.NoFog and not Unloaded then scheduleLight() end
+		end)
+	end
+end
+
+local function applyNoFog()
 	if Settings.Misc.NoFog then
 		lightSet("FogStart", 1e6)
 		lightSet("FogEnd", 1e6)
 		for _, obj in ipairs(Lighting:GetDescendants()) do
 			if obj:IsA("Atmosphere") then
-				if not AtmoSnap[obj] then
-					AtmoSnap[obj] = { Density = obj.Density, Haze = obj.Haze, Glare = obj.Glare }
-				end
-				if obj.Density ~= 0 then obj.Density = 0 end
-				if obj.Haze ~= 0 then obj.Haze = 0 end
-				if obj.Glare ~= 0 then obj.Glare = 0 end
+				hookAtmosphere(obj)
+				fixAtmosphere(obj)
 			end
 		end
 	else
@@ -687,13 +751,37 @@ local function applyMiscLighting()
 	end
 end
 
-task.spawn(function()
-	while not Unloaded do
+local function applyMiscLighting()
+	applyFullbright()
+	applyNoFog()
+end
+
+-- ฟังสัญญาณแทนการวนลูป: เกมแก้แสง -> reapply (หน่วง/รวมคำสั่ง กันวนชนกับสคริปต์เกม)
+local lightPending = false
+scheduleLight = function()
+	if lightPending or Unloaded then return end
+	lightPending = true
+	task.delay(LIGHT_DEBOUNCE, function()
+		lightPending = false
+		if Unloaded then return end
 		if Settings.Misc.Fullbright or Settings.Misc.NoFog then
 			safeRun("lighting", applyMiscLighting)
 		end
-		task.wait(1)
-	end
+	end)
+end
+
+for _, prop in ipairs({ "Brightness", "GlobalShadows", "Ambient", "OutdoorAmbient" }) do
+	bind(Lighting:GetPropertyChangedSignal(prop), function()
+		if Settings.Misc.Fullbright then scheduleLight() end
+	end)
+end
+for _, prop in ipairs({ "FogStart", "FogEnd" }) do
+	bind(Lighting:GetPropertyChangedSignal(prop), function()
+		if Settings.Misc.NoFog then scheduleLight() end
+	end)
+end
+bind(Lighting.DescendantAdded, function(obj)
+	if Settings.Misc.NoFog and obj:IsA("Atmosphere") then scheduleLight() end
 end)
 
 -- ==================== ESP: HELPERS ====================
@@ -768,7 +856,7 @@ local function getHumanoid(obj)
 end
 
 -- ==================== ESP: DYNAMIC INDEX ====================
-local Dyn = { started = false, sets = {}, index = {} }
+local Dyn = { started = false, sets = {}, index = {}, conns = {}, token = 0, idleSince = nil }
 for key in pairs(DYN_DEFS) do
 	Dyn.sets[key] = {}
 end
@@ -800,11 +888,13 @@ end
 local function startDynamicIndex()
 	if Dyn.started then return end
 	Dyn.started = true
+	Dyn.token = Dyn.token + 1
+	local token = Dyn.token
 
-	bind(Workspace.DescendantAdded, function(inst)
+	Dyn.conns[#Dyn.conns + 1] = bind(Workspace.DescendantAdded, function(inst)
 		dynConsider(inst)
 	end)
-	bind(Workspace.DescendantRemoving, function(inst)
+	Dyn.conns[#Dyn.conns + 1] = bind(Workspace.DescendantRemoving, function(inst)
 		local key = Dyn.index[inst]
 		if key then
 			Dyn.sets[key][inst] = nil
@@ -812,16 +902,30 @@ local function startDynamicIndex()
 		end
 	end)
 
-	-- สแกนรอบแรกแบบแบ่งเฟรม (ไม่กระตุก)
+	-- สแกนรอบแรกแบบแบ่งเฟรม (ไม่กระตุก) ยกเลิกได้ด้วย token
 	task.spawn(function()
 		local ok, all = pcall(function() return Workspace:GetDescendants() end)
 		if not ok or not all then return end
 		for i, inst in ipairs(all) do
-			if Unloaded then return end
+			if Unloaded or Dyn.token ~= token then return end
 			pcall(dynConsider, inst)
 			if i % 400 == 0 then task.wait() end
 		end
 	end)
+end
+
+local function stopDynamicIndex()
+	if not Dyn.started then return end
+	Dyn.started = false
+	Dyn.token = Dyn.token + 1
+	for _, c in ipairs(Dyn.conns) do
+		pcall(function() c:Disconnect() end)
+	end
+	table.clear(Dyn.conns)
+	table.clear(Dyn.index)
+	for _, set in pairs(Dyn.sets) do
+		table.clear(set)
+	end
 end
 
 local function needsDynamicScan()
@@ -831,6 +935,21 @@ local function needsDynamicScan()
 		end
 	end
 	return false
+end
+
+-- เริ่มเมื่อมีเป้าหมายที่ต้องใช้ / หยุดเมื่อไม่ใช้ต่อเนื่อง DYN_IDLE_STOP วินาที
+local function updateDynamicIndex()
+	if Settings.ESPEnabled and needsDynamicScan() then
+		Dyn.idleSince = nil
+		startDynamicIndex()
+	elseif Dyn.started then
+		local now = os.clock()
+		Dyn.idleSince = Dyn.idleSince or now
+		if now - Dyn.idleSince >= DYN_IDLE_STOP then
+			Dyn.idleSince = nil
+			stopDynamicIndex()
+		end
+	end
 end
 
 -- ==================== ESP: ENTRIES ====================
@@ -1033,12 +1152,12 @@ local function chamColors(ckey)
 end
 
 local function espTick()
+	updateDynamicIndex()
+
 	if not Settings.ESPEnabled then
 		if next(ActiveESP) ~= nil then clearAllESP() end
 		return
 	end
-
-	if needsDynamicScan() then startDynamicIndex() end
 
 	local cam = Workspace.CurrentCamera
 	local _, root = getCharHumanoid()
@@ -1234,21 +1353,36 @@ local function physicsStep()
 
 	-- จดเวลาล่าสุดที่อยู่กลางอากาศ (ไว้ให้โหมดดีบักบอกว่า HP ลดหลังตกหรือไม่)
 	if hum and (V.NoFallDamage or Settings.NoFallDebug) then
+		local now = os.clock()
 		if hum:GetState() == Enum.HumanoidStateType.Freefall or hum.FloorMaterial == Enum.Material.Air then
-			LastAirClock = os.clock()
+			LastAirClock = now
+			if root then
+				local vy = root.AssemblyLinearVelocity.Y
+				if vy < PeakFall then PeakFall = vy end
+			end
+		elseif now - LastAirClock > 1.5 then
+			PeakFall = 0
 		end
 	end
 
-	-- NoFall: ตกเร็ว + ใกล้พื้น -> เบรกเหลือความเร็วปลอดภัยก่อนกระทบ
+	-- NoFall: ตกเร็ว + ใกล้พื้น -> เบรก แล้วคุมความเร็วไว้ที่ค่าปลอดภัยจนถึงพื้น (ไม่แกว่ง)
 	if hum and root and V.NoFallDamage and not V.FlyEnabled then
 		local vel = root.AssemblyLinearVelocity
-		if vel.Y < -NOFALL_START_SPEED and vel.Y < NOFALL_SAFE_SPEED then
+		if hum.FloorMaterial ~= Enum.Material.Air or hum:GetState() == Enum.HumanoidStateType.Swimming then
+			braking = false
+		elseif braking then
+			if vel.Y < NOFALL_SAFE_SPEED then
+				root.AssemblyLinearVelocity = Vector3.new(vel.X, NOFALL_SAFE_SPEED, vel.Z)
+			end
+		elseif vel.Y < -NOFALL_START_SPEED then
 			local reach = math.abs(vel.Y) * 0.25 + 6
-			local hit = Workspace:Raycast(root.Position, Vector3.new(0, -reach, 0), FallRayParams)
-			if hit then
+			if Workspace:Raycast(root.Position, Vector3.new(0, -reach, 0), FallRayParams) then
+				braking = true
 				root.AssemblyLinearVelocity = Vector3.new(vel.X, NOFALL_SAFE_SPEED, vel.Z)
 			end
 		end
+	else
+		braking = false
 	end
 end
 
@@ -1400,7 +1534,8 @@ end)
 
 -- ==================== KEYS (เมนู + Unload เท่านั้น) ====================
 local UnloadKey = Enum.KeyCode.End
-local IgnoreKeysUntil = 0
+local MenuKey = Enum.KeyCode.LeftControl
+local IgnoreKey, IgnoreKeyUntil = nil, 0 -- กันปุ่มที่เพิ่งผูกใหม่ไปสั่ง Unload ทันที (เฉพาะปุ่มนั้น)
 
 local function keyFromName(name)
 	if typeof(name) == "EnumItem" then name = name.Name end
@@ -1414,7 +1549,7 @@ if HAS_KEYBOARD then
 	bind(UserInputService.InputBegan, function(input, gameProcessed)
 		if gameProcessed or Unloaded then return end
 		if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
-		if os.clock() < IgnoreKeysUntil then return end
+		if input.KeyCode == IgnoreKey and os.clock() < IgnoreKeyUntil then return end
 		if input.KeyCode == UnloadKey then
 			Unload()
 		end
@@ -1550,21 +1685,99 @@ local COLOR_GROUPS = {
 	{ title = "NPC", keys = { "Monk" } },
 	{ title = "ผู้เล่น", keys = { "Players" } },
 }
-for _, group in ipairs(COLOR_GROUPS) do
-	ColorTab:Section({ Title = group.title })
-	for _, key in ipairs(group.keys) do
-		local c = Settings.ItemColors[key]
-		ColorTab:Colorpicker({
-			Title = LabelOf[key] .. " - ด้านใน",
-			Default = c.Fill,
-			Callback = function(col) c.Fill = col end,
-		})
-		ColorTab:Colorpicker({
-			Title = LabelOf[key] .. " - ขอบ",
-			Default = c.Outline,
-			Callback = function(col) c.Outline = col end,
-		})
+
+-- แผนสำรอง: Colorpicker ครบทุกตัวแบบเดิม (ใช้เมื่อ Dropdown/Set ใช้ไม่ได้ใน WindUI รุ่นนี้)
+local function buildColorPickersFlat()
+	for _, group in ipairs(COLOR_GROUPS) do
+		ColorTab:Section({ Title = group.title })
+		for _, key in ipairs(group.keys) do
+			local c = Settings.ItemColors[key]
+			ColorTab:Colorpicker({
+				Title = LabelOf[key] .. " - ด้านใน",
+				Default = c.Fill,
+				Callback = function(col) c.Fill = col end,
+			})
+			ColorTab:Colorpicker({
+				Title = LabelOf[key] .. " - ขอบ",
+				Default = c.Outline,
+				Callback = function(col) c.Outline = col end,
+			})
+		end
 	end
+end
+
+local colorLabels, colorKeyOf = {}, {}
+for _, group in ipairs(COLOR_GROUPS) do
+	for _, key in ipairs(group.keys) do
+		local lbl = group.title .. " · " .. LabelOf[key]
+		table.insert(colorLabels, lbl)
+		colorKeyOf[lbl] = key
+	end
+end
+
+local colorSel = colorKeyOf[colorLabels[1]]
+local fillPicker, outlinePicker
+
+local function setPicker(p, col)
+	if not p then return end
+	if not pcall(function() p:Set(col) end) then
+		pcall(function() p:Update(col) end)
+	end
+end
+
+local function refreshColorPickers()
+	local c = Settings.ItemColors[colorSel]
+	if not c then return end
+	setPicker(fillPicker, c.Fill)
+	setPicker(outlinePicker, c.Outline)
+end
+
+local okColor = pcall(function()
+	ColorTab:Section({ Title = "เลือกรายการ แล้วปรับสี" })
+	ColorTab:Dropdown({
+		Title = "รายการ",
+		Values = colorLabels,
+		Value = colorLabels[1],
+		Callback = function(opt)
+			if type(opt) == "table" then opt = opt.Title or opt.Name or opt[1] end
+			local key = colorKeyOf[opt]
+			if key then
+				colorSel = key
+				refreshColorPickers()
+			end
+		end,
+	})
+	local first = Settings.ItemColors[colorSel]
+	fillPicker = ColorTab:Colorpicker({
+		Title = "สีด้านใน (Fill)",
+		Default = first.Fill,
+		Callback = function(col)
+			local c = Settings.ItemColors[colorSel]
+			if c then c.Fill = col end
+		end,
+	})
+	outlinePicker = ColorTab:Colorpicker({
+		Title = "สีขอบ (Outline)",
+		Default = first.Outline,
+		Callback = function(col)
+			local c = Settings.ItemColors[colorSel]
+			if c then c.Outline = col end
+		end,
+	})
+	ColorTab:Button({
+		Title = "รีเซ็ตสีของรายการที่เลือก",
+		Callback = function()
+			local c = Settings.ItemColors[colorSel]
+			if c then
+				c.Fill = DefaultColorOf[colorSel]
+				c.Outline = Color3.fromRGB(255, 255, 255)
+				refreshColorPickers()
+			end
+		end,
+	})
+end)
+if not okColor then
+	buildColorPickersFlat()
 end
 
 -- Tab: Velocity
@@ -1593,6 +1806,21 @@ VelocityTab:Toggle({
 		end
 	end
 })
+
+pcall(function()
+	VelocityTab:Input({
+		Title = "เพิ่มชื่อ remote/สคริปต์ดาเมจตก (ดูชื่อจากโหมดดีบัก)",
+		Placeholder = "เช่น FallDamage",
+		Callback = function(text)
+			if type(text) ~= "string" then return end
+			local n = normName(text)
+			if #n < 3 then return end
+			NoFallNames[n] = true
+			if Settings.Velocity.NoFallDamage then safeRun("fallscripts", scanFallScripts) end
+			notify("เพิ่มชื่อดาเมจตก: " .. text)
+		end,
+	})
+end)
 
 VelocityTab:Section({ Title = IS_MOBILE and "Fly (มือถือ: ปุ่ม UP/DOWN กลางขวาจอ)" or "Fly (Space = ขึ้น, LeftCtrl = ลง)" })
 featureToggle(VelocityTab, "Fly", "เปิด Fly")
@@ -1645,8 +1873,9 @@ if HAS_KEYBOARD then
 			Value = "LeftControl",
 			Callback = function(v)
 				local kc = keyFromName(v)
-				if kc then
-					IgnoreKeysUntil = os.clock() + 0.3
+				-- ทำงานเฉพาะตอน "เปลี่ยนปุ่ม" จริง (กัน WindUI เรียก callback ตอนกดปุ่มเดิม)
+				if kc and kc ~= MenuKey then
+					MenuKey = kc
 					pcall(function() Window:SetToggleKey(kc) end)
 				end
 			end,
@@ -1658,9 +1887,9 @@ if HAS_KEYBOARD then
 			Value = "End",
 			Callback = function(v)
 				local kc = keyFromName(v)
-				if kc then
+				if kc and kc ~= UnloadKey then
 					UnloadKey = kc
-					IgnoreKeysUntil = os.clock() + 0.3
+					IgnoreKey, IgnoreKeyUntil = kc, os.clock() + 0.3
 				end
 			end,
 		})
