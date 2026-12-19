@@ -9,7 +9,7 @@
 	- Mobile: ปุ่ม Fly ขึ้น/ลงบนหน้าจอ, หน้าต่างเล็กลง, ลดภาระ ESP
 	- v2: NoFall เบรกต่อเนื่อง, pattern แคบลง + เพิ่มชื่อเองได้, Keybind ไม่ชนกัน, hook เบาลง,
 		  pin เวอร์ชัน WindUI, สแกนสคริปต์ซ้ำ, ดีบักกรองเฉพาะตกแรง, หยุด dynamic index เมื่อไม่ใช้,
-		  แท็บสี Chams แบบ Dropdown, Fullbright/NoFog ใช้ signal แทนลูป
+		  แท็บสี Chams แบบ Dropdown, Fullbright/NoFog บังคับค่าทุกเฟรม (ไม่กะพริบ)
 ]]
 
 local Players = game:GetService("Players")
@@ -59,7 +59,6 @@ local NOFALL_NAMES = {}                  -- ชื่อตรงเป๊ะท
 local NOFALL_DEBUG_MIN_SPEED = 40        -- โหมดดีบักแจ้งเฉพาะเมื่อตกเร็วกว่านี้
 local NOFALL_RESCAN_INTERVAL = 4         -- วินาที: สแกน LocalScript ดาเมจตกซ้ำขณะเปิด NoFall
 local DYN_IDLE_STOP = 10                 -- วินาที: หยุด dynamic index เมื่อไม่มีเป้าหมายที่ต้องใช้
-local LIGHT_DEBOUNCE = 0.1               -- วินาที: หน่วงการ reapply แสง (กันวนชนกับสคริปต์เกม)
 
 -- ==================== CORE HELPERS ====================
 local Unloaded = false
@@ -705,9 +704,6 @@ local function applyFullbright()
 	end
 end
 
-local AtmoHooked = setmetatable({}, { __mode = "k" })
-local scheduleLight -- ประกาศล่วงหน้า (ใช้ในสัญญาณของ Atmosphere)
-
 local function fixAtmosphere(obj)
 	if not AtmoSnap[obj] then
 		AtmoSnap[obj] = { Density = obj.Density, Haze = obj.Haze, Glare = obj.Glare }
@@ -717,25 +713,12 @@ local function fixAtmosphere(obj)
 	if obj.Glare ~= 0 then obj.Glare = 0 end
 end
 
-local function hookAtmosphere(obj)
-	if AtmoHooked[obj] then return end
-	AtmoHooked[obj] = true
-	for _, p in ipairs({ "Density", "Haze", "Glare" }) do
-		bind(obj:GetPropertyChangedSignal(p), function()
-			if Settings.Misc.NoFog and not Unloaded then scheduleLight() end
-		end)
-	end
-end
-
 local function applyNoFog()
 	if Settings.Misc.NoFog then
 		lightSet("FogStart", 1e6)
 		lightSet("FogEnd", 1e6)
 		for _, obj in ipairs(Lighting:GetDescendants()) do
-			if obj:IsA("Atmosphere") then
-				hookAtmosphere(obj)
-				fixAtmosphere(obj)
-			end
+			if obj:IsA("Atmosphere") then fixAtmosphere(obj) end
 		end
 	else
 		lightRestore("FogStart")
@@ -756,32 +739,42 @@ local function applyMiscLighting()
 	applyNoFog()
 end
 
--- ฟังสัญญาณแทนการวนลูป: เกมแก้แสง -> reapply (หน่วง/รวมคำสั่ง กันวนชนกับสคริปต์เกม)
-local lightPending = false
-scheduleLight = function()
-	if lightPending or Unloaded then return end
-	lightPending = true
-	task.delay(LIGHT_DEBOUNCE, function()
-		lightPending = false
-		if Unloaded then return end
-		if Settings.Misc.Fullbright or Settings.Misc.NoFog then
-			safeRun("lighting", applyMiscLighting)
+-- บังคับค่าทุกเฟรมที่ priority ท้ายสุด (ทำงานหลังสคริปต์เกม ก่อนวาดภาพ) -> ไม่กะพริบ
+-- ต้นทุนต่ำ: lightSet เขียนเฉพาะตอนค่าต่างจากที่ต้องการ
+local LIGHT_STEP = "phm_LightEnforce"
+local function lightEnforce()
+	if Unloaded then return end
+	local M = Settings.Misc
+	if M.Fullbright then
+		lightSet("Brightness", 2)
+		lightSet("GlobalShadows", false)
+		lightSet("Ambient", FULLBRIGHT_COLOR)
+		lightSet("OutdoorAmbient", FULLBRIGHT_COLOR)
+	end
+	if M.NoFog then
+		lightSet("FogStart", 1e6)
+		lightSet("FogEnd", 1e6)
+		for obj in pairs(AtmoSnap) do
+			if obj.Parent then
+				if obj.Density ~= 0 then obj.Density = 0 end
+				if obj.Haze ~= 0 then obj.Haze = 0 end
+				if obj.Glare ~= 0 then obj.Glare = 0 end
+			end
 		end
-	end)
+	end
 end
 
-for _, prop in ipairs({ "Brightness", "GlobalShadows", "Ambient", "OutdoorAmbient" }) do
-	bind(Lighting:GetPropertyChangedSignal(prop), function()
-		if Settings.Misc.Fullbright then scheduleLight() end
+pcall(function() RunService:UnbindFromRenderStep(LIGHT_STEP) end)
+pcall(function()
+	RunService:BindToRenderStep(LIGHT_STEP, Enum.RenderPriority.Last.Value, function()
+		safeRun("lighting", lightEnforce)
 	end)
-end
-for _, prop in ipairs({ "FogStart", "FogEnd" }) do
-	bind(Lighting:GetPropertyChangedSignal(prop), function()
-		if Settings.Misc.NoFog then scheduleLight() end
-	end)
-end
+end)
+
 bind(Lighting.DescendantAdded, function(obj)
-	if Settings.Misc.NoFog and obj:IsA("Atmosphere") then scheduleLight() end
+	if Settings.Misc.NoFog and obj:IsA("Atmosphere") then
+		safeRun("lighting", fixAtmosphere, obj)
+	end
 end)
 
 -- ==================== ESP: HELPERS ====================
@@ -1510,6 +1503,7 @@ local function Unload()
 	end)
 
 	pcall(clearAllESP)
+	pcall(function() RunService:UnbindFromRenderStep(LIGHT_STEP) end)
 	pcall(function()
 		if FlyUI.gui then FlyUI.gui:Destroy() FlyUI.gui = nil end
 	end)
