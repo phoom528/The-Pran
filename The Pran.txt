@@ -1,15 +1,28 @@
 --[[
-	phm.DevHub  -  Roblox Client / Executor
+	phm.DevHub v3  -  Roblox Client / Executor
 	รองรับ PC และ Mobile (Android / iOS - Delta)
 
-	- Chams ปรับสี "รายตัว" ได้ทุกอย่าง (tab: สี Chams รายตัว)
-	- Tab แร่ (Iron: Clusters / Boulders) เพิ่มแร่ชนิดอื่นได้ที่ ORE_DEFS
-	- ปุ่มลัดเหลือแค่: เปิด/ปิดเมนู + Unload
-	- NoFall ใหม่: เบรกก่อนถึงพื้น + บล็อก remote + ปิด LocalScript fall + โหมดดีบัก
-	- Mobile: ปุ่ม Fly ขึ้น/ลงบนหน้าจอ, หน้าต่างเล็กลง, ลดภาระ ESP
-	- v2: NoFall เบรกต่อเนื่อง, pattern แคบลง + เพิ่มชื่อเองได้, Keybind ไม่ชนกัน, hook เบาลง,
-		  pin เวอร์ชัน WindUI, สแกนสคริปต์ซ้ำ, ดีบักกรองเฉพาะตกแรง, หยุด dynamic index เมื่อไม่ใช้,
-		  แท็บสี Chams แบบ Dropdown, Fullbright/NoFog บังคับค่าทุกเฟรม (ไม่กะพริบ)
+	v3 (แก้จากรายงานวิเคราะห์):
+	 B1  โหลด WindUI: ตรวจ compile ก่อน cache, ลองแท็ก -> latest ต่อเมื่อพัง
+	 B2  Keybind ไม่ชนกัน (Menu / Unload / Fly ขึ้น / Fly ลง) + Fly ลง ย้ายเป็น LeftShift
+	 B3  NoFall: เบรกตามระยะพื้นแบบต่อเนื่อง (ไม่ล็อก), RespectCanCollide, ไม่นับน้ำ
+	 B4  Connection แยกเป็น scope ล้างได้ (Dynamic index / FX / ฯลฯ)
+	 B5  Hook เบาลง: ไม่ pcall ในเส้นทางหลัก, cache การเทียบชื่อ, เก็บ args เข้าคิวแล้วค่อยแปลงทีหลัง
+	 B6  ดีบัก NoFall ใช้ "ตอนลงพื้น" + หน้าต่างเวลา (ใช้ได้ทั้งตอนเปิด/ปิด NoFall) + ring ใหญ่ขึ้น
+	 B7  ชื่อ remote ที่เพิ่มเอง: กันชื่อสั้น/ทั่วไป, ลบได้, บันทึกลงไฟล์
+	 B9  ESP: cache รายการคงที่ (แร่/สิ่งของ/สัตว์) รีเฟรชเป็นช่วง, ระยะแร่แยก, สแกน Workspace แบบแบ่งเฟรม
+	 B10 สแกน LocalScript ดาเมจตกแบบ event (DescendantAdded) แทนการสแกนซ้ำ
+	 B11 ปุ่มรีเซ็ตรีเซ็ตสไลเดอร์ + toggle ดีบักด้วย
+	 B12 WalkSpeed จำ "ค่าล่าสุดที่เกมตั้ง" (วิ่ง/สปรินท์) ไว้คืนตอนปิด
+	 B13 Fly ใช้ LinearVelocity + AlignOrientation (แทน BodyVelocity/BodyGyro)
+	 B14 ปุ่ม UP/DOWN บนจอ: ปล่อยนิ้วที่ไหนก็หยุด (ไม่ค้าง)
+	 B15 ตรวจอุปกรณ์แบบยืดหยุ่น: ปุ่ม Fly บนจอเปิด/ปิดเองได้, ปุ่มคีย์บอร์ดทำงานเสมอ
+	 B17 หน้าสี Chams: สร้างแบบ Dropdown ถ้าพังให้ fallback แท็บใหม่ (ไม่ซ้อน UI เดิม)
+	 B18 cache กรณีหา anchor ไม่เจอ (ไม่ค้นลึกทุก tick)
+	 B19 Highlight ครอบทั้งกลุ่ม (Folder ฯลฯ) ได้ + fallback เป็น anchor
+	 B20 Unload ยกเลิกดีบักแสงที่ค้าง / hook เหลือแต่ตัวเปล่า (ถอดจริงไม่ได้)
+	 + Anti-AFK
+	 + แท็บ All DeBug (Dashboard: log remote ขาออก/ขาเข้า, console, ระบบ, HP, copy ได้)
 ]]
 
 local Players = game:GetService("Players")
@@ -17,6 +30,9 @@ local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local LogService = game:GetService("LogService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
@@ -39,35 +55,97 @@ local PLATFORM = IS_MOBILE and "Mobile" or "PC"
 
 -- ==================== CONSTANTS ====================
 local TAG = "[phm.DevHub] "
-local ESP_INTERVAL = IS_MOBILE and 0.15 or 0.1
 local NAME_CHAMS = "phm_Chams"
 local NAME_LABEL = "phm_Label"
 local NAME_FLYUI = "phm_FlyUI"
+local NAME_DBGUI = "phm_DebugUI"
+local CONFIG_FILE = "phm_DevHub_config.json"
 
--- pin เวอร์ชัน WindUI (ถ้าแท็กนี้โหลดไม่ได้ จะ fallback ไป latest แบบไม่ cache)
+-- pin เวอร์ชัน WindUI (ถ้าแท็กนี้โหลดไม่ได้/compile ไม่ผ่าน จะลอง latest แบบไม่ cache)
 local WINDUI_TAG = "1.6.64"
 local WINDUI_URL = "https://github.com/Footagesus/WindUI/releases/download/" .. WINDUI_TAG .. "/main.lua"
 local WINDUI_URL_LATEST = "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"
-local WINDUI_CACHE = "phm_WindUI_" .. WINDUI_TAG .. ".lua" -- เปลี่ยน WINDUI_TAG แล้วจะโหลดไฟล์ใหม่เอง
+local WINDUI_CACHE = "phm_WindUI_" .. WINDUI_TAG .. ".lua"
 
 -- NoFall
-local NOFALL_START_SPEED = 25        -- เริ่มเช็กเมื่อตกเร็วกว่านี้
-local NOFALL_SAFE_SPEED = -12        -- ความเร็วที่เบรกให้เหลือเมื่อใกล้พื้น
--- ชื่อ remote/LocalScript ที่ถือว่าเป็น "ดาเมจตก" (เทียบแบบพิมพ์เล็ก และตัด space/_/- ออกก่อน)
+local NOFALL_START_SPEED = 20        -- เริ่มเช็กระยะพื้นเมื่อตกเร็วกว่านี้
+local NOFALL_SAFE_SPEED = -12        -- ความเร็วตกขั้นต่ำที่ยอมให้ตอนใกล้พื้น (ติดลบ)
+local NOFALL_BRAKE_GAIN = 2.5        -- ความเร็วตกสูงสุดที่ยอม = ระยะถึงพื้น x ค่านี้ (studs/s)
+local NOFALL_RAY_RANGE = 500
 local NOFALL_PATTERNS = { "falldamage", "falldmg", "takefall", "fallhit", "landdam" }
-local NOFALL_NAMES = {}                  -- ชื่อตรงเป๊ะที่ได้จากโหมดดีบัก เช่น { "FallDamageRemote" }
-local NOFALL_DEBUG_MIN_SPEED = 40        -- โหมดดีบักแจ้งเฉพาะเมื่อตกเร็วกว่านี้
-local NOFALL_RESCAN_INTERVAL = 4         -- วินาที: สแกน LocalScript ดาเมจตกซ้ำขณะเปิด NoFall
-local DYN_IDLE_STOP = 10                 -- วินาที: หยุด dynamic index เมื่อไม่มีเป้าหมายที่ต้องใช้
+local NOFALL_DEBUG_MIN_SPEED = 40
+local DYN_IDLE_STOP = 10
+local STATIC_REFRESH = IS_MOBILE and 1.5 or 1.0
+local DEBUG_CAP = 800
 
 -- ==================== CORE HELPERS ====================
 local Unloaded = false
-local Connections = {}
+local T0 = os.clock()
 
-local function bind(signal, fn)
-	local c = signal:Connect(fn)
-	table.insert(Connections, c)
-	return c
+-- scope = กลุ่ม Connection ที่ล้างทีเดียวได้ (กัน connection รั่ว)
+local function newScope()
+	local s = { conns = {} }
+	function s.bind(signal, fn)
+		local c = signal:Connect(fn)
+		s.conns[#s.conns + 1] = c
+		return c
+	end
+	function s.clear()
+		local list = s.conns
+		s.conns = {}
+		for _, c in ipairs(list) do
+			pcall(function() c:Disconnect() end)
+		end
+	end
+	return s
+end
+
+local RootScope = newScope()
+local bind = RootScope.bind
+
+-- ---------- Debug log (ring buffer) ----------
+local DBG_CATS = { "SYS", "OUT", "IN", "ERR", "CON", "FALL", "LIGHT", "AFK", "HP" }
+local DBG_COLORS = {
+	SYS = Color3.fromRGB(225, 225, 225),
+	OUT = Color3.fromRGB(90, 200, 255),
+	IN = Color3.fromRGB(110, 230, 130),
+	ERR = Color3.fromRGB(255, 90, 90),
+	CON = Color3.fromRGB(210, 210, 120),
+	FALL = Color3.fromRGB(255, 160, 60),
+	LIGHT = Color3.fromRGB(255, 230, 100),
+	AFK = Color3.fromRGB(190, 140, 255),
+	HP = Color3.fromRGB(255, 130, 190),
+}
+local Debug = {
+	buf = {}, first = 1, last = 0, cap = DEBUG_CAP,
+	dirty = false, paused = false,
+	counts = {}, errors = 0,
+	filter = {}, search = "",
+	capture = { out = false, inc = false, con = false },
+	coalesce = true,
+	remoteOut = 0, remoteIn = 0,
+	remoteCounts = {},
+	statsFn = function() return "" end,
+}
+for _, c in ipairs(DBG_CATS) do
+	Debug.filter[c] = true
+	Debug.counts[c] = 0
+end
+
+local function dbg(cat, text)
+	local d = Debug
+	local e = { t = os.clock() - T0, cat = cat, text = tostring(text) }
+	local flat = string.gsub(e.text, "[\r\n]+", " | ")
+	e.line = string.format("%8.2f [%-5s] %s", e.t, cat, flat)
+	d.last = d.last + 1
+	d.buf[d.last] = e
+	if d.last - d.first + 1 > d.cap then
+		d.buf[d.first] = nil
+		d.first = d.first + 1
+	end
+	d.counts[cat] = (d.counts[cat] or 0) + 1
+	if cat == "ERR" then d.errors = d.errors + 1 end
+	d.dirty = true
 end
 
 local LastWarn = {}
@@ -78,6 +156,7 @@ local function safeRun(tag, fn, ...)
 		if now - (LastWarn[tag] or -10) > 5 then
 			LastWarn[tag] = now
 			warn(TAG .. tag .. ": " .. tostring(err))
+			dbg("ERR", tag .. ": " .. tostring(err))
 		end
 	end
 end
@@ -92,10 +171,18 @@ local function getUiParent()
 	return LocalPlayer:FindFirstChildOfClass("PlayerGui")
 end
 
+local function getCharHumanoid()
+	local char = LocalPlayer.Character
+	if not char then return nil, nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
+	return hum, root
+end
+
 -- เก็บกวาดของเก่าที่อาจค้างจากรอบก่อน
 pcall(function()
 	local junk = {
-		[NAME_CHAMS] = true, [NAME_LABEL] = true, [NAME_FLYUI] = true,
+		[NAME_CHAMS] = true, [NAME_LABEL] = true, [NAME_FLYUI] = true, [NAME_DBGUI] = true,
 		PhoomESP_Chams = true, PhoomESP_Label = true, WindUI_Chams = true, WindUI_ESP = true,
 	}
 	for _, d in ipairs(getUiParent():GetChildren()) do
@@ -103,7 +190,9 @@ pcall(function()
 	end
 end)
 
--- ==================== LOAD WINDUI (pcall + cache) ====================
+dbg("SYS", string.format("เริ่มสคริปต์ v3 | %s | %s | PlaceId %s", PLATFORM, EXECUTOR, tostring(game.PlaceId)))
+
+-- ==================== LOAD WINDUI (ตรวจก่อน cache) ====================
 local function httpGet(url)
 	local ok, res = pcall(function() return game:HttpGet(url) end)
 	if ok and type(res) == "string" and #res > 0 then
@@ -120,50 +209,60 @@ local function httpGet(url)
 	return nil
 end
 
-local function loadWindUI()
-	local src, fromCache = nil, false
+-- compile + init แล้วคืน library (nil, เหตุผล ถ้าไม่ผ่าน)
+local function tryCompile(src)
+	if type(src) ~= "string" or #src < 500 then
+		return nil, "ข้อมูลสั้นผิดปกติ (อาจเป็นหน้า error)"
+	end
+	local fn, err = loadstring(src)
+	if not fn then return nil, "compile: " .. tostring(err) end
+	local ok, lib = pcall(fn)
+	if not ok or type(lib) ~= "table" then return nil, "init: " .. tostring(lib) end
+	return lib
+end
 
+local function loadWindUI()
+	-- 1) cache (ใช้ได้จริงเท่านั้น ไม่งั้นลบทิ้ง)
 	if isfile and readfile then
 		local okHas, has = pcall(isfile, WINDUI_CACHE)
 		if okHas and has then
 			local okRead, data = pcall(readfile, WINDUI_CACHE)
-			if okRead and type(data) == "string" and #data > 0 then
-				src, fromCache = data, true
+			if okRead then
+				local lib, why = tryCompile(data)
+				if lib then
+					dbg("SYS", "WindUI: โหลดจาก cache")
+					return lib
+				end
+				warn(TAG .. "ไฟล์ cache ใช้ไม่ได้ (" .. tostring(why) .. ") -> ลบแล้วโหลดใหม่")
+				dbg("ERR", "WindUI cache เสีย: " .. tostring(why))
 			end
+			if delfile then pcall(delfile, WINDUI_CACHE) end
 		end
 	end
 
-	if not src then
-		src = httpGet(WINDUI_URL)
-		if src and writefile then
-			pcall(writefile, WINDUI_CACHE, src)
+	-- 2) แท็กที่ pin ไว้ (cache เฉพาะเมื่อผ่าน) -> 3) latest (ไม่ cache)
+	local sources = {
+		{ url = WINDUI_URL, name = "แท็ก " .. WINDUI_TAG, cache = true },
+		{ url = WINDUI_URL_LATEST, name = "latest", cache = false },
+	}
+	for _, s in ipairs(sources) do
+		local src = httpGet(s.url)
+		if src then
+			local lib, why = tryCompile(src)
+			if lib then
+				if s.cache and writefile then pcall(writefile, WINDUI_CACHE, src) end
+				dbg("SYS", "WindUI: โหลดจาก " .. s.name)
+				return lib
+			end
+			warn(TAG .. "WindUI " .. s.name .. " ใช้ไม่ได้: " .. tostring(why))
+			dbg("ERR", "WindUI " .. s.name .. ": " .. tostring(why))
+		else
+			warn(TAG .. "ดาวน์โหลด WindUI " .. s.name .. " ไม่ได้")
+			dbg("ERR", "ดาวน์โหลด WindUI " .. s.name .. " ไม่ได้")
 		end
 	end
-
-	if not src then
-		warn(TAG .. "โหลด WindUI แท็ก " .. WINDUI_TAG .. " ไม่ได้ -> ลอง latest (ไม่ cache)")
-		src = httpGet(WINDUI_URL_LATEST)
-	end
-
-	if not src then
-		warn(TAG .. "โหลด WindUI ไม่สำเร็จ (ไม่มีเน็ต/ถูกบล็อก และไม่มีไฟล์ cache)")
-		return nil
-	end
-
-	local fn, err = loadstring(src)
-	if not fn then
-		warn(TAG .. "WindUI compile error: " .. tostring(err))
-		if fromCache and delfile then pcall(delfile, WINDUI_CACHE) end
-		return nil
-	end
-
-	local ok, lib = pcall(fn)
-	if not ok or type(lib) ~= "table" then
-		warn(TAG .. "WindUI init error: " .. tostring(lib))
-		if fromCache and delfile then pcall(delfile, WINDUI_CACHE) end
-		return nil
-	end
-	return lib
+	warn(TAG .. "โหลด WindUI ไม่สำเร็จ (ไม่มีเน็ต/ถูกบล็อก และไม่มี cache ที่ใช้ได้)")
+	return nil
 end
 
 local WindUI = loadWindUI()
@@ -199,6 +298,7 @@ if not okWin or not Window then
 end
 
 local function notify(text)
+	dbg("SYS", "แจ้งเตือน: " .. tostring(text))
 	pcall(function()
 		WindUI:Notify({ Title = "phm.DevHub", Content = text, Duration = 3 })
 	end)
@@ -287,21 +387,25 @@ reg("Players", "ผู้เล่น (Players)", Color3.fromRGB(0, 170, 255))
 local Settings = {
 	ESPEnabled = true,
 	MaxDistance = 1000,
+	OreDistance = 400,               -- ระยะ ESP แร่ (แยกจากระยะรวม ลดภาระเวลาแร่เยอะ)
 	MaxLabels = IS_MOBILE and 40 or 80,
+	LowPerf = IS_MOBILE,             -- โหมดประหยัด: ESP อัปเดตช้าลงเล็กน้อย
 	ShowName = true,
 	ShowDistance = true,
 	ShowHealth = true,
-	LabelUseChamsColor = true,       -- ป้ายชื่อใช้สีเดียวกับ Chams ของตัวนั้น (ปิด = สีขาว)
+	LabelUseChamsColor = true,
 	ChamsEnabled = true,
-	UseGlobalChams = false,          -- true = ทุกตัวใช้สีรวมด้านล่าง, false = ใช้สีรายตัว
+	UseGlobalChams = false,
 	MaxHighlights = IS_MOBILE and 16 or 24,
-	ItemsIgnoreLimit = true,         -- ESP สิ่งของ (Area) ไม่นับรวมโควตา MaxLabels/MaxHighlights
+	ItemsIgnoreLimit = true,
 	FillColor = Color3.fromRGB(255, 80, 80),
 	OutlineColor = Color3.fromRGB(255, 255, 255),
 	FillTransparency = 0.5,
 	OutlineTransparency = 0.0,
 
-	ItemColors = {},                 -- key -> { Fill, Outline }  (สร้างจากทะเบียนด้านล่าง)
+	ShowFlyButtons = IS_MOBILE,      -- ปุ่ม UP/DOWN บนหน้าจอ
+
+	ItemColors = {},
 
 	Velocity = {
 		WalkSpeedEnabled = false,
@@ -337,25 +441,126 @@ for key, color in pairs(DefaultColorOf) do
 	end
 end
 
--- ==================== NOFALL: HOOK / SCRIPTS / DEBUG ====================
+-- ปุ่มลัด (ห้ามซ้ำกัน — ตรวจตอนเปลี่ยนปุ่ม)
+local Keys = {
+	Menu = Enum.KeyCode.LeftControl,
+	Unload = Enum.KeyCode.End,
+	FlyUp = Enum.KeyCode.Space,
+	FlyDown = Enum.KeyCode.LeftShift,
+}
+local KeyLabels = { Menu = "เปิด/ปิดเมนู", Unload = "Unload", FlyUp = "Fly ขึ้น", FlyDown = "Fly ลง" }
+local IgnoreKey, IgnoreKeyUntil = nil, 0
+
+-- ==================== NOFALL: ชื่อ / CONFIG / HOOK ====================
 local function normName(name)
 	return (string.lower(tostring(name)):gsub("[%s_%-]", ""))
 end
 
-local NoFallNames = {}
-for _, n in ipairs(NOFALL_NAMES) do NoFallNames[normName(n)] = true end
+local NoFallNames = {}      -- ชื่อ (normalize แล้ว) ที่ผู้ใช้เพิ่มเอง: ตรงเป๊ะเท่านั้น
+local CustomNames = {}      -- ลำดับสำหรับแสดง/บันทึก
+local NameCache = {}        -- ชื่อดิบ -> true/false (cache การเทียบ)
+local NameCacheN = 0
+
+-- ชื่อกว้างเกินไป: ถ้าบล็อกจะพัง remote ต่อสู้/อื่น ๆ ของเกม
+local GENERIC_NAMES = {
+	hit = true, damage = true, dmg = true, attack = true, hurt = true, health = true,
+	takedamage = true, fall = true, kill = true, equip = true, use = true, event = true,
+	remote = true, update = true, sync = true, move = true, position = true,
+}
 
 local function matchesFall(name)
+	local c = NameCache[name]
+	if c ~= nil then return c end
 	local n = normName(name)
-	if NoFallNames[n] then return true end
-	for _, p in ipairs(NOFALL_PATTERNS) do
-		if string.find(n, p, 1, true) then return true end
+	local r = false
+	if NoFallNames[n] then
+		r = true
+	else
+		for _, p in ipairs(NOFALL_PATTERNS) do
+			if string.find(n, p, 1, true) then
+				r = true
+				break
+			end
+		end
 	end
-	return false
+	if NameCacheN > 500 then
+		NameCache = {}
+		NameCacheN = 0
+	end
+	NameCache[name] = r
+	NameCacheN = NameCacheN + 1
+	return r
+end
+
+local function resetNameCache()
+	NameCache = {}
+	NameCacheN = 0
+end
+
+local function saveConfig()
+	if not writefile then return end
+	pcall(function()
+		writefile(CONFIG_FILE, HttpService:JSONEncode({ names = CustomNames }))
+	end)
+end
+
+local function loadConfig()
+	if not (isfile and readfile) then return end
+	pcall(function()
+		if not isfile(CONFIG_FILE) then return end
+		local data = HttpService:JSONDecode(readfile(CONFIG_FILE))
+		if type(data) == "table" and type(data.names) == "table" then
+			for _, n in ipairs(data.names) do
+				if type(n) == "string" and #n >= 4 and not NoFallNames[n] and not GENERIC_NAMES[n] then
+					NoFallNames[n] = true
+					CustomNames[#CustomNames + 1] = n
+				end
+			end
+		end
+	end)
+end
+loadConfig()
+
+local function addCustomName(text)
+	local n = normName(text)
+	if #n < 4 then return false, "ชื่อสั้นเกินไป (อย่างน้อย 4 ตัวอักษร)" end
+	if GENERIC_NAMES[n] then return false, "ชื่อทั่วไปเกินไป เสี่ยงบล็อก remote อื่นของเกม" end
+	if NoFallNames[n] then return false, "มีชื่อนี้อยู่แล้ว" end
+	NoFallNames[n] = true
+	CustomNames[#CustomNames + 1] = n
+	resetNameCache()
+	saveConfig()
+	return true
+end
+
+local function removeCustomName(text)
+	local n = normName(text)
+	if not NoFallNames[n] then return false end
+	NoFallNames[n] = nil
+	for i = #CustomNames, 1, -1 do
+		if CustomNames[i] == n then table.remove(CustomNames, i) end
+	end
+	resetNameCache()
+	saveConfig()
+	return true
+end
+
+local function clearCustomNames()
+	NoFallNames = {}
+	CustomNames = {}
+	resetNameCache()
+	saveConfig()
 end
 
 -- ใช้ผ่าน env เพื่อให้ hook ตัวเก่าที่ยังค้างอยู่ในเซสชันอ่านสถานะของรอบปัจจุบัน
-local HookState = { enabled = true, block = false, logging = false, log = {}, matches = matchesFall }
+local HookState = {
+	enabled = true,
+	block = false,        -- NoFall: บล็อก remote ที่ชื่อเข้าข่ายดาเมจตก
+	capture = false,      -- เก็บ remote ขาออกเข้าคิว (All DeBug / ดีบัก NoFall)
+	matches = matchesFall,
+	queue = {}, qn = 0,
+	blockedN = 0, dropped = 0,
+}
 env.phm_Hook = HookState
 
 local function installRemoteHook()
@@ -365,19 +570,28 @@ local function installRemoteHook()
 		local old
 		local function handler(self, ...)
 			local hs = env.phm_Hook
-			if hs and hs.enabled and (hs.block or hs.logging) then
+			if hs and hs.enabled and (hs.block or hs.capture) then
 				local method = getnamecallmethod()
 				if method == "FireServer" or method == "InvokeServer" then
-					local okc, cn = pcall(function() return self.ClassName end)
-					if okc and (cn == "RemoteEvent" or cn == "RemoteFunction")
-						and not (checkcaller and checkcaller()) then
-						if hs.logging then
-							local log = hs.log
-							log[#log + 1] = { t = os.clock(), inst = self }
-							if #log > 40 then table.remove(log, 1) end
-						end
-						if hs.block and hs.matches(self.Name) then
-							return nil
+					if typeof(self) == "Instance" and not (checkcaller and checkcaller()) then
+						local cn = self.ClassName
+						if cn == "RemoteEvent" or cn == "RemoteFunction" or cn == "UnreliableRemoteEvent" then
+							local blocked = hs.block and hs.matches(self.Name) or false
+							if hs.capture then
+								if hs.qn < 300 then
+									hs.qn = hs.qn + 1
+									hs.queue[hs.qn] = {
+										t = os.clock(), inst = self, method = method,
+										blocked = blocked, args = table.pack(...),
+									}
+								else
+									hs.dropped = hs.dropped + 1
+								end
+							end
+							if blocked then
+								hs.blockedN = hs.blockedN + 1
+								return nil
+							end
 						end
 					end
 				end
@@ -391,23 +605,221 @@ local function installRemoteHook()
 	return ok
 end
 
-local DisabledScripts = {}
+-- ---------- แปลง args เป็นข้อความ (ทำนอก hook) ----------
+local function fmtVal(v, depth)
+	local tv = typeof(v)
+	if tv == "string" then
+		local s = string.gsub(v, "%c", " ")
+		if #s > 60 then s = string.sub(s, 1, 57) .. "..." end
+		return '"' .. s .. '"'
+	elseif tv == "number" then
+		if v == math.floor(v) and math.abs(v) < 1e9 then return tostring(v) end
+		return string.format("%.3f", v)
+	elseif tv == "boolean" or tv == "nil" then
+		return tostring(v)
+	elseif tv == "Instance" then
+		local ok, n = pcall(function() return v.ClassName .. ":" .. v.Name end)
+		return ok and n or "Instance"
+	elseif tv == "Vector3" then
+		return string.format("V3(%.1f,%.1f,%.1f)", v.X, v.Y, v.Z)
+	elseif tv == "Vector2" then
+		return string.format("V2(%.1f,%.1f)", v.X, v.Y)
+	elseif tv == "CFrame" then
+		local p = v.Position
+		return string.format("CF(%.1f,%.1f,%.1f)", p.X, p.Y, p.Z)
+	elseif tv == "Color3" then
+		return string.format("C3(%d,%d,%d)", math.floor(v.R * 255 + 0.5), math.floor(v.G * 255 + 0.5), math.floor(v.B * 255 + 0.5))
+	elseif tv == "table" then
+		if depth >= 1 then return "{...}" end
+		local parts, n = {}, 0
+		for k, val in pairs(v) do
+			n = n + 1
+			if n > 5 then
+				parts[#parts + 1] = "..."
+				break
+			end
+			parts[#parts + 1] = tostring(k) .. "=" .. fmtVal(val, depth + 1)
+		end
+		return "{" .. table.concat(parts, ", ") .. "}"
+	end
+	return tv .. ":" .. tostring(v)
+end
 
-local function scanFallScripts()
-	local roots = {
-		LocalPlayer.Character,
-		LocalPlayer:FindFirstChildOfClass("PlayerGui"),
-		LocalPlayer:FindFirstChild("PlayerScripts"),
-	}
-	for _, r in ipairs(roots) do
-		for _, d in ipairs(r and r:GetDescendants() or {}) do
-			if d:IsA("LocalScript") and DisabledScripts[d] == nil and matchesFall(d.Name) then
-				DisabledScripts[d] = d.Disabled
-				pcall(function() d.Disabled = true end)
-				print(TAG .. "ปิด LocalScript: " .. d:GetFullName())
+local function fmtArgs(pk)
+	local total = pk.n or #pk
+	local parts = {}
+	for i = 1, math.min(total, 6) do
+		local ok, s = pcall(fmtVal, pk[i], 0)
+		parts[i] = ok and s or "?"
+	end
+	if total > 6 then parts[#parts + 1] = "...(+" .. tostring(total - 6) .. ")" end
+	return table.concat(parts, ", ")
+end
+
+-- รวมบรรทัด remote ที่ยิงถี่ (กัน log ท่วม)
+local Spam = {}
+local function shouldLog(name, now)
+	if not Debug.coalesce then return true, 0 end
+	local s = Spam[name]
+	if not s then
+		s = { t = -1, hidden = 0 }
+		Spam[name] = s
+	end
+	if now - s.t < 0.25 then
+		s.hidden = s.hidden + 1
+		return false, 0
+	end
+	local h = s.hidden
+	s.hidden = 0
+	s.t = now
+	return true, h
+end
+
+local Recent = {} -- remote ขาออกล่าสุด (ไว้ให้ดีบัก NoFall เทียบกับเวลาลงพื้น)
+
+local function flushRemoteQueue()
+	local hs = HookState
+	local n = hs.qn
+	if n == 0 then return end
+	local q = hs.queue
+	hs.queue, hs.qn = {}, 0
+	for i = 1, n do
+		local e = q[i]
+		local okn, full = pcall(function() return e.inst:GetFullName() end)
+		full = okn and full or "?"
+		Recent[#Recent + 1] = { t = e.t, name = full, blocked = e.blocked }
+		if #Recent > 200 then table.remove(Recent, 1) end
+		if Debug.capture.out then
+			Debug.remoteOut = Debug.remoteOut + 1
+			Debug.remoteCounts[full] = (Debug.remoteCounts[full] or 0) + 1
+			local okl, hidden = shouldLog("out:" .. full, e.t)
+			if okl then
+				local extra = hidden > 0 and (" (+" .. tostring(hidden) .. " ซ่อน)") or ""
+				dbg("OUT", (e.blocked and "[BLOCKED] " or "") .. e.method .. " " .. full
+					.. "(" .. fmtArgs(e.args) .. ")" .. extra)
 			end
 		end
 	end
+end
+
+-- ---------- remote ขาเข้า (OnClientEvent ใน ReplicatedStorage) ----------
+local IncScope = nil
+local function startIncoming()
+	if IncScope then return end
+	local sc = newScope()
+	IncScope = sc
+	local count = 0
+	local function hookRemote(r)
+		if count >= 300 then return end
+		if not (r:IsA("RemoteEvent") or r.ClassName == "UnreliableRemoteEvent") then return end
+		count = count + 1
+		local okn, full = pcall(function() return r:GetFullName() end)
+		full = okn and full or r.Name
+		sc.bind(r.OnClientEvent, function(...)
+			if not Debug.capture.inc then return end
+			Debug.remoteIn = Debug.remoteIn + 1
+			local okl, hidden = shouldLog("in:" .. full, os.clock())
+			if not okl then return end
+			local extra = hidden > 0 and (" (+" .. tostring(hidden) .. " ซ่อน)") or ""
+			dbg("IN", full .. "(" .. fmtArgs(table.pack(...)) .. ")" .. extra)
+		end)
+	end
+	pcall(function()
+		for _, d in ipairs(ReplicatedStorage:GetDescendants()) do hookRemote(d) end
+	end)
+	sc.bind(ReplicatedStorage.DescendantAdded, function(d) pcall(hookRemote, d) end)
+	dbg("SYS", "เริ่มจับ remote ขาเข้า (" .. tostring(count) .. " ตัวใน ReplicatedStorage)")
+end
+
+local function stopIncoming()
+	if IncScope then
+		IncScope.clear()
+		IncScope = nil
+	end
+end
+
+-- ---------- console ของเกม ----------
+local ConScope = nil
+local function startConsole()
+	if ConScope then return end
+	ConScope = newScope()
+	ConScope.bind(LogService.MessageOut, function(msg, mtype)
+		if string.sub(msg, 1, #TAG) == TAG then return end
+		local tag = "I"
+		if mtype == Enum.MessageType.MessageError then
+			tag = "E"
+		elseif mtype == Enum.MessageType.MessageWarning then
+			tag = "W"
+		end
+		dbg("CON", tag .. " " .. msg)
+	end)
+end
+
+local function stopConsole()
+	if ConScope then
+		ConScope.clear()
+		ConScope = nil
+	end
+end
+
+-- เปิด/ปิดแหล่งข้อมูลตามสวิตช์ล่าสุด
+function Debug.apply()
+	local c = Debug.capture
+	HookState.capture = (c.out or Settings.NoFallDebug) and true or false
+	if HookState.capture and not env.phm_HookInstalled then
+		if not installRemoteHook() then
+			notify("executor นี้ไม่รองรับ hookmetamethod: ดู remote ขาออกไม่ได้")
+		end
+	end
+	if c.inc then startIncoming() else stopIncoming() end
+	if c.con then startConsole() else stopConsole() end
+end
+
+-- ==================== NOFALL: สถานะ / สคริปต์ / รายงาน ====================
+local NF = { peak = 0, wasAir = false, braking = false }
+
+local DisabledScripts = {}
+local FallScope = nil
+local FallToken = 0
+
+local function disableFallScript(d)
+	if d:IsA("LocalScript") and DisabledScripts[d] == nil and matchesFall(d.Name) then
+		DisabledScripts[d] = d.Disabled
+		pcall(function() d.Disabled = true end)
+		dbg("FALL", "ปิด LocalScript: " .. d:GetFullName())
+		print(TAG .. "ปิด LocalScript: " .. d:GetFullName())
+	end
+end
+
+local function watchFallRoot(root, token)
+	if not root then return end
+	FallScope.bind(root.DescendantAdded, function(d) pcall(disableFallScript, d) end)
+	task.spawn(function()
+		local okd, list = pcall(function() return root:GetDescendants() end)
+		if not okd then return end
+		for i, d in ipairs(list) do
+			if Unloaded or FallToken ~= token then return end
+			pcall(disableFallScript, d)
+			if i % 300 == 0 then task.wait() end
+		end
+	end)
+end
+
+local function stopFallWatch()
+	FallToken = FallToken + 1
+	if FallScope then
+		FallScope.clear()
+		FallScope = nil
+	end
+end
+
+local function startFallWatch()
+	stopFallWatch()
+	FallScope = newScope()
+	local token = FallToken
+	watchFallRoot(LocalPlayer.Character, token)
+	watchFallRoot(LocalPlayer:FindFirstChildOfClass("PlayerGui"), token)
+	watchFallRoot(LocalPlayer:FindFirstChild("PlayerScripts"), token)
 end
 
 local function restoreFallScripts()
@@ -419,37 +831,23 @@ local function restoreFallScripts()
 	end
 end
 
--- สแกนซ้ำเป็นระยะขณะเปิด NoFall (จับสคริปต์ที่โหลดทีหลัง) + เก็บกวาดสคริปต์ที่ถูกทำลายแล้ว
-task.spawn(function()
-	while not Unloaded do
-		task.wait(NOFALL_RESCAN_INTERVAL)
-		if Unloaded then break end
-		if Settings.Velocity.NoFallDamage then
-			for sc in pairs(DisabledScripts) do
-				if not sc.Parent then DisabledScripts[sc] = nil end
-			end
-			safeRun("fallscripts", scanFallScripts)
-		end
-	end
-end)
-
 local FallRayParams = RaycastParams.new()
 FallRayParams.FilterType = Enum.RaycastFilterType.Exclude
-local LastAirClock = 0
-local PeakFall = 0       -- ความเร็วตกแนวดิ่งที่ติดลบที่สุดในช่วงที่ลอยอยู่ (ไว้ให้โหมดดีบักกรอง)
-local braking = false    -- NoFall: กำลังคุมความเร็วตกอยู่หรือไม่
+FallRayParams.RespectCanCollide = true
+FallRayParams.IgnoreWater = true
 
-local function reportFallDamage(drop, peak)
-	local now = os.clock()
-	local names, seenName = {}, {}
-	for i = #HookState.log, 1, -1 do
-		local e = HookState.log[i]
-		if now - e.t <= 1.5 then
-			local okn, full = pcall(function() return e.inst:GetFullName() end)
-			full = okn and full or "?"
-			if not seenName[full] then
-				seenName[full] = true
-				table.insert(names, full)
+-- รายงานตอนลงพื้น: HP ลดเท่าไร + remote ที่ถูกยิงรอบเวลาลงพื้น
+local function reportLanding(peak, landT, hpBefore)
+	local hum = select(1, getCharHumanoid())
+	local drop = hum and (hpBefore - hum.Health) or 0
+	local names, seen = {}, {}
+	for i = #Recent, 1, -1 do
+		local e = Recent[i]
+		if e.t >= landT - 0.5 and e.t <= landT + 0.8 then
+			local key = e.name .. (e.blocked and " [BLOCKED]" or "")
+			if not seen[key] then
+				seen[key] = true
+				names[#names + 1] = key
 			end
 		end
 	end
@@ -457,30 +855,49 @@ local function reportFallDamage(drop, peak)
 	if not env.phm_HookInstalled then
 		info = "(executor ไม่รองรับ hook จึงดู remote ไม่ได้)"
 	elseif #names == 0 then
-		info = "(ไม่พบ remote -> ดาเมจน่าจะคิดฝั่งเซิร์ฟเวอร์ล้วน)"
+		info = "(ไม่พบ remote ช่วงลงพื้น -> ดาเมจน่าจะคิดฝั่งเซิร์ฟเวอร์ล้วน)"
 	else
 		info = table.concat(names, ", ")
 	end
-	local text = string.format("HP -%d หลังตกเร็ว %d | remote: %s", math.floor(drop), math.floor(math.abs(peak or 0)), info)
+	local text = string.format("ลงพื้นหลังตกเร็ว %d | HP ลด %d | NoFall=%s | remote: %s",
+		math.floor(math.abs(peak)), math.floor(drop), Settings.Velocity.NoFallDamage and "ON" or "OFF", info)
 	print(TAG .. text)
+	dbg("FALL", text)
 	notify(string.sub(text, 1, 220))
 end
 
 -- ==================== VELOCITY HELPERS ====================
-local Defaults = { Walk = nil, Jump = nil } -- ค่าเดิมของเกม (บันทึกก่อนเขียนทับครั้งแรก)
+local Defaults = { Walk = nil, WalkOwn = nil, Jump = nil }
 local NoclipParts = {}   -- part -> CanCollide เดิม
-local CharParts = {}     -- set ของ BasePart ในตัวละคร (cache สำหรับ noclip)
+local CharParts = {}
 local CharConns = {}
-local FlyBodyVelocity = nil
-local FlyBodyGyro = nil
+local Fly = { att = nil, lv = nil, ao = nil }
 local LastFlatLook = nil
 local LastJumpTick = 0
 
-local FlyUI = { gui = nil, up = false, down = false }
+local FlyUI = { gui = nil, up = false, down = false, upInput = nil, downInput = nil }
+
+local function sameInput(a, b)
+	if a == nil or b == nil then return false end
+	if a == b then return true end
+	return a.UserInputType == Enum.UserInputType.MouseButton1 and b.UserInputType == Enum.UserInputType.MouseButton1
+end
+
+-- ปล่อยนิ้ว/เมาส์ที่ไหนก็ได้ = หยุด (กันปุ่มค้างเมื่อนิ้วลากออกนอกปุ่ม)
+bind(UserInputService.InputEnded, function(input)
+	if FlyUI.up and sameInput(FlyUI.upInput, input) then
+		FlyUI.up = false
+		FlyUI.upInput = nil
+	end
+	if FlyUI.down and sameInput(FlyUI.downInput, input) then
+		FlyUI.down = false
+		FlyUI.downInput = nil
+	end
+end)
 
 local function setFlyButtons(visible)
-	FlyUI.up, FlyUI.down = false, false
-	if visible and UserInputService.TouchEnabled then
+	FlyUI.up, FlyUI.down, FlyUI.upInput, FlyUI.downInput = false, false, nil, nil
+	if visible and Settings.ShowFlyButtons then
 		if not FlyUI.gui then
 			local gui = Instance.new("ScreenGui")
 			gui.Name = NAME_FLYUI
@@ -492,7 +909,7 @@ local function setFlyButtons(visible)
 				gui.Parent = LocalPlayer:FindFirstChildOfClass("PlayerGui")
 			end
 
-			local function mk(text, yOffset, key)
+			local function mkBtn(text, yOffset, key)
 				local b = Instance.new("TextButton")
 				b.Size = UDim2.fromOffset(68, 68)
 				b.AnchorPoint = Vector2.new(1, 0.5)
@@ -508,14 +925,15 @@ local function setFlyButtons(visible)
 				local corner = Instance.new("UICorner")
 				corner.CornerRadius = UDim.new(0, 14)
 				corner.Parent = b
-				local function isPress(i)
-					return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1
-				end
-				b.InputBegan:Connect(function(i) if isPress(i) then FlyUI[key] = true end end)
-				b.InputEnded:Connect(function(i) if isPress(i) then FlyUI[key] = false end end)
+				b.InputBegan:Connect(function(i)
+					if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+						FlyUI[key] = true
+						FlyUI[key .. "Input"] = i
+					end
+				end)
 			end
-			mk("UP", -44, "up")
-			mk("DOWN", 44, "down")
+			mkBtn("UP", -44, "up")
+			mkBtn("DOWN", 44, "down")
 			FlyUI.gui = gui
 		end
 		FlyUI.gui.Enabled = true
@@ -524,19 +942,12 @@ local function setFlyButtons(visible)
 	end
 end
 
-local function getCharHumanoid()
-	local char = LocalPlayer.Character
-	if not char then return nil, nil end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	local root = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
-	return hum, root
-end
-
 local function restoreWalk(hum)
 	if Defaults.Walk ~= nil then
 		if hum then hum.WalkSpeed = Defaults.Walk end
-		Defaults.Walk = nil
 	end
+	Defaults.Walk = nil
+	Defaults.WalkOwn = nil
 end
 
 local function restoreJump(hum)
@@ -564,8 +975,13 @@ local function clearNoclipParts()
 end
 
 local function cleanupFly()
-	if FlyBodyVelocity then pcall(function() FlyBodyVelocity:Destroy() end) FlyBodyVelocity = nil end
-	if FlyBodyGyro then pcall(function() FlyBodyGyro:Destroy() end) FlyBodyGyro = nil end
+	for _, k in ipairs({ "lv", "ao", "att" }) do
+		local o = Fly[k]
+		if o then
+			pcall(function() o:Destroy() end)
+			Fly[k] = nil
+		end
+	end
 	local hum = select(1, getCharHumanoid())
 	if hum then
 		pcall(function() hum.PlatformStand = false end)
@@ -573,22 +989,43 @@ local function cleanupFly()
 end
 
 local function ensureFlyInstances(root)
-	if not FlyBodyVelocity or not FlyBodyVelocity.Parent then
-		local bv = Instance.new("BodyVelocity")
-		bv.Name = "phm_FlyVel"
-		bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
-		bv.Velocity = Vector3.zero
-		bv.Parent = root
-		FlyBodyVelocity = bv
+	if Fly.att and Fly.att.Parent ~= root then
+		for _, k in ipairs({ "lv", "ao", "att" }) do
+			local o = Fly[k]
+			if o then
+				pcall(function() o:Destroy() end)
+				Fly[k] = nil
+			end
+		end
 	end
-	if not FlyBodyGyro or not FlyBodyGyro.Parent then
-		local bg = Instance.new("BodyGyro")
-		bg.Name = "phm_FlyGyro"
-		bg.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
-		bg.P = 3000
-		bg.CFrame = root.CFrame
-		bg.Parent = root
-		FlyBodyGyro = bg
+	if not Fly.att or not Fly.att.Parent then
+		local att = Instance.new("Attachment")
+		att.Name = "phm_FlyAtt"
+		att.Parent = root
+		Fly.att = att
+	end
+	if not Fly.lv or not Fly.lv.Parent then
+		local lv = Instance.new("LinearVelocity")
+		lv.Name = "phm_FlyVel"
+		lv.Attachment0 = Fly.att
+		lv.RelativeTo = Enum.ActuatorRelativeTo.World
+		lv.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+		lv.MaxForce = math.huge
+		lv.VectorVelocity = Vector3.zero
+		lv.Parent = root
+		Fly.lv = lv
+	end
+	if not Fly.ao or not Fly.ao.Parent then
+		local ao = Instance.new("AlignOrientation")
+		ao.Name = "phm_FlyGyro"
+		ao.Mode = Enum.OrientationAlignmentMode.OneAttachment
+		ao.Attachment0 = Fly.att
+		ao.RigidityEnabled = false
+		ao.MaxTorque = math.huge
+		ao.Responsiveness = 100
+		ao.CFrame = root.CFrame
+		ao.Parent = root
+		Fly.ao = ao
 	end
 end
 
@@ -613,18 +1050,17 @@ local function bindCharacter(char)
 		NoclipParts[d] = nil
 	end))
 
-	-- ตัวตรวจ HP ลดหลังตก (ใช้กับโหมดดีบัก NoFall)
+	-- log HP ที่ลดลง (ดูร่วมกับ log remote ใน All DeBug)
 	task.spawn(function()
 		local hum = char:WaitForChild("Humanoid", 10)
 		if not hum or Unloaded or LocalPlayer.Character ~= char then return end
 		local last = hum.Health
 		table.insert(CharConns, hum.HealthChanged:Connect(function(h)
 			local drop = last - h
+			local before = last
 			last = h
-			if drop > 0.5 and Settings.NoFallDebug and (os.clock() - LastAirClock) < 1 and PeakFall < -NOFALL_DEBUG_MIN_SPEED then
-				local peak = PeakFall
-				PeakFall = 0
-				reportFallDamage(drop, peak)
+			if drop >= 0.5 then
+				dbg("HP", string.format("HP %d -> %d (-%d)", math.floor(before), math.floor(h), math.floor(drop)))
 			end
 		end))
 	end)
@@ -633,17 +1069,14 @@ end
 local function onCharacter(char)
 	table.clear(NoclipParts)
 	cleanupFly()
-	Defaults.Walk, Defaults.Jump = nil, nil -- ตัวละครใหม่ = ยังไม่ได้แก้อะไร
-	PeakFall, braking = 0, false
+	Defaults.Walk, Defaults.WalkOwn, Defaults.Jump = nil, nil, nil -- ตัวละครใหม่ = ยังไม่ได้แก้อะไร
+	NF.peak, NF.wasAir, NF.braking = 0, false, false
 	LastFlatLook = nil
 	FallRayParams.FilterDescendantsInstances = { char }
 	bindCharacter(char)
+	dbg("SYS", "ตัวละครใหม่: " .. char.Name)
 	if Settings.Velocity.NoFallDamage then
-		task.delay(1.5, function()
-			if not Unloaded and Settings.Velocity.NoFallDamage then
-				safeRun("fallscripts", scanFallScripts)
-			end
-		end)
+		startFallWatch()
 	end
 end
 
@@ -670,738 +1103,869 @@ bind(UserInputService.JumpRequest, function()
 end)
 
 -- ==================== LIGHTING ====================
-local LightSnap = {}
-local AtmoSnap = setmetatable({}, { __mode = "k" })
-local FULLBRIGHT_COLOR = Color3.fromRGB(180, 180, 180)
+local Light = { STEP = "phm_LightEnforce" }
+do
+	local LightSnap = {}
+	local FULLBRIGHT_COLOR = Color3.fromRGB(180, 180, 180)
 
-local function lightSet(prop, value)
-	if LightSnap[prop] == nil then
-		LightSnap[prop] = Lighting[prop]
-	end
-	if Lighting[prop] ~= value then
-		Lighting[prop] = value
-	end
-end
-
-local function lightRestore(prop)
-	local old = LightSnap[prop]
-	if old ~= nil then
-		Lighting[prop] = old
-		LightSnap[prop] = nil
-	end
-end
-
--- snapshot/คืนค่าของเอฟเฟกต์หลังประมวลผล (ColorCorrection, DepthOfField, Atmosphere)
-local EffSnap = setmetatable({}, { __mode = "k" })
-local function effSet(obj, prop, value)
-	local snap = EffSnap[obj]
-	if not snap then
-		snap = {}
-		EffSnap[obj] = snap
-	end
-	if snap[prop] == nil then snap[prop] = obj[prop] end
-	if obj[prop] ~= value then obj[prop] = value end
-end
-
-local function effRestoreAll()
-	for obj, snap in pairs(EffSnap) do
-		if obj.Parent then
-			for prop, v in pairs(snap) do
-				pcall(function() obj[prop] = v end)
-			end
+	local function lightSet(prop, value)
+		if LightSnap[prop] == nil then
+			LightSnap[prop] = Lighting[prop]
 		end
-		EffSnap[obj] = nil
-	end
-end
-
-local LightWatching = false
-local LightGuard = 0        -- จำนวนครั้งที่ reassert จากสัญญาณในเฟรมนี้ (กันวนชนกับสคริปต์เกม)
-local reassert              -- ประกาศล่วงหน้า
-
-local FULLBRIGHT_PROPS = {
-	"Brightness", "GlobalShadows", "Ambient", "OutdoorAmbient",
-	"ExposureCompensation", "ColorShift_Top", "ColorShift_Bottom",
-}
-local FOG_PROPS = { "FogStart", "FogEnd" }
-
--- เอฟเฟกต์ที่เกมใช้ปรับความมืด/หมอก (สแกนใหม่ทุก 1 วินาที + ผูกสัญญาณให้แก้กลับทันทีที่เกมเขียนทับ)
-local FX_PROPS = {
-	ColorCorrectionEffect = { "Brightness", "Contrast", "TintColor" },
-	DepthOfFieldEffect = { "FarIntensity" },
-	Atmosphere = { "Density", "Haze", "Glare" },
-}
-local FxList, FxNext = {}, 0
-local FxHooked = setmetatable({}, { __mode = "k" })
-
-local function hookFx(fx)
-	if FxHooked[fx] then return end
-	FxHooked[fx] = true
-	for cls, props in pairs(FX_PROPS) do
-		if fx:IsA(cls) then
-			for _, p in ipairs(props) do
-				bind(fx:GetPropertyChangedSignal(p), function() reassert() end)
-			end
+		if Lighting[prop] ~= value then
+			Lighting[prop] = value
 		end
 	end
-end
 
-local function refreshFx()
-	table.clear(FxList)
-	local function scan(root)
-		if not root then return end
-		for _, d in ipairs(root:GetDescendants()) do
-			if d:IsA("ColorCorrectionEffect") or d:IsA("DepthOfFieldEffect") or d:IsA("Atmosphere") then
-				FxList[#FxList + 1] = d
-				hookFx(d)
-			end
+	local function lightRestore(prop)
+		local old = LightSnap[prop]
+		if old ~= nil then
+			Lighting[prop] = old
+			LightSnap[prop] = nil
 		end
 	end
-	scan(Lighting)
-	scan(Workspace.CurrentCamera)
-end
 
-local function fullbrightOn()
-	lightSet("Brightness", 2)
-	lightSet("GlobalShadows", false)
-	lightSet("Ambient", FULLBRIGHT_COLOR)
-	lightSet("OutdoorAmbient", FULLBRIGHT_COLOR)
-	lightSet("ExposureCompensation", 0)
-	lightSet("ColorShift_Top", Color3.new(0, 0, 0))
-	lightSet("ColorShift_Bottom", Color3.new(0, 0, 0))
-	for _, fx in ipairs(FxList) do
-		if fx.Parent then
-			if fx:IsA("ColorCorrectionEffect") then
-				effSet(fx, "Brightness", 0)
-				effSet(fx, "Contrast", 0)
-				effSet(fx, "TintColor", Color3.new(1, 1, 1))
-			elseif fx:IsA("Atmosphere") then
-				effSet(fx, "Haze", 0) -- ฮาซกลางคืนทำให้ฟ้า/ขอบฟ้ามืด
-			end
+	local EffSnap = setmetatable({}, { __mode = "k" })
+	local function effSet(obj, prop, value)
+		local snap = EffSnap[obj]
+		if not snap then
+			snap = {}
+			EffSnap[obj] = snap
 		end
+		if snap[prop] == nil then snap[prop] = obj[prop] end
+		if obj[prop] ~= value then obj[prop] = value end
 	end
-end
 
-local function noFogOn()
-	lightSet("FogStart", 1e6)
-	lightSet("FogEnd", 1e6)
-	for _, fx in ipairs(FxList) do
-		if fx.Parent then
-			if fx:IsA("Atmosphere") then
-				effSet(fx, "Density", 0)
-				effSet(fx, "Haze", 0)
-				effSet(fx, "Glare", 0)
-			elseif fx:IsA("DepthOfFieldEffect") then
-				effSet(fx, "FarIntensity", 0)
-			end
-		end
-	end
-end
-
-local function lightCore()
-	local M = Settings.Misc
-	if M.Fullbright then fullbrightOn() end
-	if M.NoFog then noFogOn() end
-end
-
-local function applyMiscLighting()
-	refreshFx()
-	FxNext = os.clock() + 1
-	local M = Settings.Misc
-	if not M.Fullbright then
-		for _, p in ipairs(FULLBRIGHT_PROPS) do lightRestore(p) end
-	end
-	if not M.NoFog then
-		for _, p in ipairs(FOG_PROPS) do lightRestore(p) end
-	end
-	if not (M.Fullbright and M.NoFog) then
-		effRestoreAll() -- (ฝั่งที่ยังเปิดอยู่จะถูกตั้งซ้ำทันทีด้านล่าง)
-	end
-	lightCore()
-end
-
--- สัญญาณ: เกมเขียนทับค่าแสง -> แก้กลับทันที (ไม่รอเฟรมถัดไป) มีเพดานต่อเฟรมกันวนชนกัน
-reassert = function()
-	if Unloaded or LightWatching then return end
-	local M = Settings.Misc
-	if not (M.Fullbright or M.NoFog) then return end
-	if LightGuard >= 12 then return end
-	LightGuard = LightGuard + 1
-	safeRun("lighting", lightCore)
-end
-
-for _, p in ipairs(FULLBRIGHT_PROPS) do
-	bind(Lighting:GetPropertyChangedSignal(p), function() reassert() end)
-end
-for _, p in ipairs(FOG_PROPS) do
-	bind(Lighting:GetPropertyChangedSignal(p), function() reassert() end)
-end
-bind(Lighting.DescendantAdded, function(obj)
-	if obj:IsA("ColorCorrectionEffect") or obj:IsA("DepthOfFieldEffect") or obj:IsA("Atmosphere") then
-		FxNext = 0 -- สแกนใหม่ในเฟรมถัดไป (ผูกสัญญาณให้ตัวใหม่)
-		reassert()
-	end
-end)
-
--- บังคับค่าทุกเฟรมที่ priority ท้ายสุด (อีกชั้นหนึ่งนอกจากสัญญาณด้านบน)
-local LIGHT_STEP = "phm_LightEnforce"
-local function lightEnforce()
-	LightGuard = 0
-	if Unloaded or LightWatching then return end
-	local M = Settings.Misc
-	if not (M.Fullbright or M.NoFog) then return end
-	local now = os.clock()
-	if now >= FxNext then
-		FxNext = now + 1
-		refreshFx()
-	end
-	lightCore()
-end
-
--- ดีบักแสง: หยุดบังคับค่าชั่วคราว แล้วบันทึกว่า "เกม" แก้พร็อพเพอร์ตีอะไรบ้าง (นับครั้ง + ค่าแรก/ล่าสุด)
-local function lightWatch(duration)
-	if LightWatching then return end
-	LightWatching = true
-
-	-- คืนค่าที่เราบังคับไว้ เพื่อให้เห็นการเปลี่ยนแปลงดิบของเกม
-	for _, p in ipairs(FULLBRIGHT_PROPS) do lightRestore(p) end
-	for _, p in ipairs(FOG_PROPS) do lightRestore(p) end
-	effRestoreAll()
-
-	local counts, conns = {}, {}
-	local function track(inst)
-		local ok, c = pcall(function()
-			return inst.Changed:Connect(function(prop)
-				local okv, val = pcall(function() return inst[prop] end)
-				local sval = okv and tostring(val) or "?"
-				local key = inst.ClassName .. "." .. inst.Name .. "." .. tostring(prop)
-				local e = counts[key]
-				if not e then
-					e = { n = 0, first = sval }
-					counts[key] = e
+	local function effRestoreAll()
+		for obj, snap in pairs(EffSnap) do
+			if obj.Parent then
+				for prop, v in pairs(snap) do
+					pcall(function() obj[prop] = v end)
 				end
-				e.n = e.n + 1
-				e.last = sval
-			end)
+			end
+			EffSnap[obj] = nil
+		end
+	end
+
+	local Watch = { active = false, token = 0, conns = {} }
+	local LightGuard = 0
+	local reassert
+
+	local FULLBRIGHT_PROPS = {
+		"Brightness", "GlobalShadows", "Ambient", "OutdoorAmbient",
+		"ExposureCompensation", "ColorShift_Top", "ColorShift_Bottom",
+	}
+	local FOG_PROPS = { "FogStart", "FogEnd" }
+
+	local FX_PROPS = {
+		ColorCorrectionEffect = { "Brightness", "Contrast", "TintColor" },
+		DepthOfFieldEffect = { "FarIntensity" },
+		Atmosphere = { "Density", "Haze", "Glare" },
+	}
+	local FxList, FxNext = {}, 0
+	local FxScopes = {}
+
+	local function hookFx(fx)
+		if FxScopes[fx] then return end
+		local sc = newScope()
+		FxScopes[fx] = sc
+		for cls, props in pairs(FX_PROPS) do
+			if fx:IsA(cls) then
+				for _, p in ipairs(props) do
+					sc.bind(fx:GetPropertyChangedSignal(p), function() reassert() end)
+				end
+			end
+		end
+		-- เอฟเฟกต์ถูกลบ -> ปล่อย connection (กันรั่ว)
+		sc.bind(fx.AncestryChanged, function()
+			if not fx:IsDescendantOf(game) then
+				sc.clear()
+				FxScopes[fx] = nil
+			end
 		end)
-		if ok and c then conns[#conns + 1] = c end
 	end
 
-	track(Lighting)
-	for _, d in ipairs(Lighting:GetDescendants()) do track(d) end
-	local cam = Workspace.CurrentCamera
-	if cam then
-		for _, d in ipairs(cam:GetDescendants()) do track(d) end
-	end
-
-	notify("ดีบักแสง " .. duration .. " วินาที (หยุดบังคับค่าชั่วคราว)")
-
-	task.delay(duration, function()
-		for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-		LightWatching = false
-
-		local function lp(prop)
-			local ok, v = pcall(function() return Lighting[prop] end)
-			return tostring(ok and v or "?")
-		end
-		local lines = { "[phm lighting watch " .. duration .. "s]" }
-		lines[#lines + 1] = string.format(
-			"Lighting: ClockTime=%s Brightness=%s Exposure=%s Ambient=%s Outdoor=%s Tech=%s FogStart=%s FogEnd=%s",
-			lp("ClockTime"), lp("Brightness"), lp("ExposureCompensation"),
-			lp("Ambient"), lp("OutdoorAmbient"), lp("Technology"), lp("FogStart"), lp("FogEnd"))
-		for _, d in ipairs(Lighting:GetDescendants()) do
-			lines[#lines + 1] = "  Lighting child: " .. d.ClassName .. " '" .. d.Name .. "'"
-		end
-		local cam2 = Workspace.CurrentCamera
-		if cam2 then
-			for _, d in ipairs(cam2:GetDescendants()) do
-				lines[#lines + 1] = "  Camera child: " .. d.ClassName .. " '" .. d.Name .. "'"
-			end
-		end
-
-		local rows = {}
-		for k, e in pairs(counts) do rows[#rows + 1] = { k = k, e = e } end
-		table.sort(rows, function(a, b) return a.e.n > b.e.n end)
-		if #rows == 0 then
-			lines[#lines + 1] = "(ไม่พบการเปลี่ยนแปลงในช่วงนี้)"
-		end
-		for i2 = 1, math.min(#rows, 25) do
-			local r = rows[i2]
-			lines[#lines + 1] = string.format("%5dx  %s   %s -> %s", r.e.n, r.k, r.e.first, r.e.last)
-		end
-
-		local text = table.concat(lines, "\n")
-		print(text)
-		if setclipboard then pcall(setclipboard, text) end
-		notify("ดีบักแสงเสร็จ: คัดลอกผลลง clipboard แล้ว (และพิมพ์ใน console)")
-	end)
-end
-
-pcall(function() RunService:UnbindFromRenderStep(LIGHT_STEP) end)
-pcall(function()
-	RunService:BindToRenderStep(LIGHT_STEP, Enum.RenderPriority.Last.Value, function()
-		safeRun("lighting", lightEnforce)
-	end)
-end)
-
--- ==================== ESP: HELPERS ====================
-local function findPath(root, pathTable)
-	local cur = root
-	for _, name in ipairs(pathTable) do
-		cur = cur:FindFirstChild(name)
-		if not cur then return nil end
-	end
-	return cur
-end
-
--- จับ "คำเต็ม": Monk, Monk_1, MonkNPC, NPC_Monk ผ่าน แต่ Monkey ไม่ผ่าน
-local function nameHasWord(name, lower, kw)
-	local init = 1
-	while true do
-		local s, e = string.find(lower, kw, init, true)
-		if not s then return false end
-		local after = string.sub(name, e + 1, e + 1)
-		local before = string.sub(name, s - 1, s - 1)
-		local afterOk = (after == "") or (not string.match(after, "%l"))
-		local beforeOk = (s == 1) or (not string.match(before, "%a")) or string.match(string.sub(name, s, s), "%u") ~= nil
-		if afterOk and beforeOk then return true end
-		init = s + 1
-	end
-end
-
-local ChildrenCache = setmetatable({}, { __mode = "k" })
-local function getChildrenCached(folder)
-	local now = os.clock()
-	local c = ChildrenCache[folder]
-	if c and now - c.t < 0.5 then return c.list end
-	local list = folder:GetChildren()
-	ChildrenCache[folder] = { t = now, list = list }
-	return list
-end
-
-local function getTargetAnchor(obj)
-	if not obj then return nil end
-	if obj:IsA("BasePart") then return obj end
-	if obj:IsA("Model") then
-		return obj.PrimaryPart
-			or obj:FindFirstChild("HumanoidRootPart")
-			or obj:FindFirstChild("Head")
-			or obj:FindFirstChildWhichIsA("BasePart", true)
-	end
-	return obj:FindFirstChildWhichIsA("BasePart", true)
-end
-
-local AnchorCache = setmetatable({}, { __mode = "k" })
-local function getAnchorCached(target)
-	local a = AnchorCache[target]
-	if a and a.Parent then return a end
-	a = getTargetAnchor(target)
-	AnchorCache[target] = a
-	return a
-end
-
-local function getHumanoid(obj)
-	if not obj then return nil end
-	if obj:IsA("Model") then
-		local direct = obj:FindFirstChildOfClass("Humanoid")
-		if direct then return direct end
-		local deep = obj:FindFirstChildWhichIsA("Humanoid", true)
-		if deep then return deep end
-	end
-	local parent = obj.Parent
-	if parent and parent:IsA("Model") then
-		return parent:FindFirstChildWhichIsA("Humanoid", true)
-	end
-	return nil
-end
-
--- ==================== ESP: DYNAMIC INDEX ====================
-local Dyn = { started = false, sets = {}, index = {}, conns = {}, token = 0, idleSince = nil }
-for key in pairs(DYN_DEFS) do
-	Dyn.sets[key] = {}
-end
-
-local function dynConsider(inst)
-	if Dyn.index[inst] then return end
-	if not inst:IsA("Model") then return end
-
-	local name = inst.Name
-	local lower = string.lower(name)
-	for key, def in pairs(DYN_DEFS) do
-		if nameHasWord(name, lower, def.kw) then
-			if Players:GetPlayerFromCharacter(inst) then return end
-			-- ตัดโมเดลที่ซ้อนอยู่ในตัวละครผู้เล่น หรือในโมเดลที่จับได้แล้ว
-			local p = inst.Parent
-			while p and p ~= Workspace do
-				if p:IsA("Model") and (Dyn.index[p] or Players:GetPlayerFromCharacter(p)) then
-					return
+	local function refreshFx()
+		table.clear(FxList)
+		local function scan(root)
+			if not root then return end
+			for _, d in ipairs(root:GetDescendants()) do
+				if d:IsA("ColorCorrectionEffect") or d:IsA("DepthOfFieldEffect") or d:IsA("Atmosphere") then
+					FxList[#FxList + 1] = d
+					hookFx(d)
 				end
-				p = p.Parent
 			end
-			Dyn.index[inst] = key
-			Dyn.sets[key][inst] = true
+		end
+		scan(Lighting)
+		scan(Workspace.CurrentCamera)
+	end
+
+	local function fullbrightOn()
+		lightSet("Brightness", 2)
+		lightSet("GlobalShadows", false)
+		lightSet("Ambient", FULLBRIGHT_COLOR)
+		lightSet("OutdoorAmbient", FULLBRIGHT_COLOR)
+		lightSet("ExposureCompensation", 0)
+		lightSet("ColorShift_Top", Color3.new(0, 0, 0))
+		lightSet("ColorShift_Bottom", Color3.new(0, 0, 0))
+		for _, fx in ipairs(FxList) do
+			if fx.Parent then
+				if fx:IsA("ColorCorrectionEffect") then
+					effSet(fx, "Brightness", 0)
+					effSet(fx, "Contrast", 0)
+					effSet(fx, "TintColor", Color3.new(1, 1, 1))
+				elseif fx:IsA("Atmosphere") then
+					effSet(fx, "Haze", 0)
+				end
+			end
+		end
+	end
+
+	local function noFogOn()
+		lightSet("FogStart", 1e6)
+		lightSet("FogEnd", 1e6)
+		for _, fx in ipairs(FxList) do
+			if fx.Parent then
+				if fx:IsA("Atmosphere") then
+					effSet(fx, "Density", 0)
+					effSet(fx, "Haze", 0)
+					effSet(fx, "Glare", 0)
+				elseif fx:IsA("DepthOfFieldEffect") then
+					effSet(fx, "FarIntensity", 0)
+				end
+			end
+		end
+	end
+
+	local function lightCore()
+		local M = Settings.Misc
+		if M.Fullbright then fullbrightOn() end
+		if M.NoFog then noFogOn() end
+	end
+
+	function Light.apply()
+		refreshFx()
+		FxNext = os.clock() + 1
+		local M = Settings.Misc
+		if not M.Fullbright then
+			for _, p in ipairs(FULLBRIGHT_PROPS) do lightRestore(p) end
+		end
+		if not M.NoFog then
+			for _, p in ipairs(FOG_PROPS) do lightRestore(p) end
+		end
+		if not (M.Fullbright and M.NoFog) then
+			effRestoreAll()
+		end
+		lightCore()
+	end
+
+	reassert = function()
+		if Unloaded or Watch.active then return end
+		local M = Settings.Misc
+		if not (M.Fullbright or M.NoFog) then return end
+		if LightGuard >= 12 then return end
+		LightGuard = LightGuard + 1
+		safeRun("lighting", lightCore)
+	end
+
+	for _, p in ipairs(FULLBRIGHT_PROPS) do
+		bind(Lighting:GetPropertyChangedSignal(p), function() reassert() end)
+	end
+	for _, p in ipairs(FOG_PROPS) do
+		bind(Lighting:GetPropertyChangedSignal(p), function() reassert() end)
+	end
+	bind(Lighting.DescendantAdded, function(obj)
+		if obj:IsA("ColorCorrectionEffect") or obj:IsA("DepthOfFieldEffect") or obj:IsA("Atmosphere") then
+			FxNext = 0
+			reassert()
+		end
+	end)
+
+	local function lightEnforce()
+		LightGuard = 0
+		if Unloaded or Watch.active then return end
+		local M = Settings.Misc
+		if not (M.Fullbright or M.NoFog) then return end
+		local now = os.clock()
+		if now >= FxNext then
+			FxNext = now + 1
+			refreshFx()
+		end
+		lightCore()
+	end
+
+	function Light.cancelWatch()
+		if not Watch.active then return end
+		Watch.token = Watch.token + 1
+		for _, c in ipairs(Watch.conns) do
+			pcall(function() c:Disconnect() end)
+		end
+		Watch.conns = {}
+		Watch.active = false
+	end
+
+	-- ดีบักแสง: หยุดบังคับค่าชั่วคราว แล้วบันทึกว่า "เกม" แก้พร็อพเพอร์ตีอะไรบ้าง
+	function Light.watch(duration)
+		if Watch.active then return end
+		Watch.active = true
+		Watch.token = Watch.token + 1
+		local token = Watch.token
+
+		for _, p in ipairs(FULLBRIGHT_PROPS) do lightRestore(p) end
+		for _, p in ipairs(FOG_PROPS) do lightRestore(p) end
+		effRestoreAll()
+
+		local counts, conns = {}, {}
+		Watch.conns = conns
+		local function track(inst)
+			local ok, c = pcall(function()
+				return inst.Changed:Connect(function(prop)
+					local okv, val = pcall(function() return inst[prop] end)
+					local sval = okv and tostring(val) or "?"
+					local key = inst.ClassName .. "." .. inst.Name .. "." .. tostring(prop)
+					local e = counts[key]
+					if not e then
+						e = { n = 0, first = sval }
+						counts[key] = e
+					end
+					e.n = e.n + 1
+					e.last = sval
+				end)
+			end)
+			if ok and c then conns[#conns + 1] = c end
+		end
+
+		track(Lighting)
+		for _, d in ipairs(Lighting:GetDescendants()) do track(d) end
+		local cam = Workspace.CurrentCamera
+		if cam then
+			for _, d in ipairs(cam:GetDescendants()) do track(d) end
+		end
+
+		notify("ดีบักแสง " .. tostring(duration) .. " วินาที (หยุดบังคับค่าชั่วคราว)")
+
+		task.delay(duration, function()
+			if Watch.token ~= token or Unloaded then return end
+			for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+			Watch.conns = {}
+			Watch.active = false
+
+			local function lp(prop)
+				local ok, v = pcall(function() return Lighting[prop] end)
+				return tostring(ok and v or "?")
+			end
+			local lines = { "[phm lighting watch " .. tostring(duration) .. "s]" }
+			lines[#lines + 1] = string.format(
+				"Lighting: ClockTime=%s Brightness=%s Exposure=%s Ambient=%s Outdoor=%s Tech=%s FogStart=%s FogEnd=%s",
+				lp("ClockTime"), lp("Brightness"), lp("ExposureCompensation"),
+				lp("Ambient"), lp("OutdoorAmbient"), lp("Technology"), lp("FogStart"), lp("FogEnd"))
+			for _, d in ipairs(Lighting:GetDescendants()) do
+				lines[#lines + 1] = "  Lighting child: " .. d.ClassName .. " '" .. d.Name .. "'"
+			end
+			local cam2 = Workspace.CurrentCamera
+			if cam2 then
+				for _, d in ipairs(cam2:GetDescendants()) do
+					lines[#lines + 1] = "  Camera child: " .. d.ClassName .. " '" .. d.Name .. "'"
+				end
+			end
+
+			local rows = {}
+			for k, e in pairs(counts) do rows[#rows + 1] = { k = k, e = e } end
+			table.sort(rows, function(a, b) return a.e.n > b.e.n end)
+			if #rows == 0 then
+				lines[#lines + 1] = "(ไม่พบการเปลี่ยนแปลงในช่วงนี้)"
+			end
+			for i2 = 1, math.min(#rows, 25) do
+				local r = rows[i2]
+				lines[#lines + 1] = string.format("%5dx  %s   %s -> %s", r.e.n, r.k, r.e.first, r.e.last)
+			end
+
+			local text = table.concat(lines, "\n")
+			print(text)
+			for _, ln in ipairs(lines) do dbg("LIGHT", ln) end
+			if setclipboard then pcall(setclipboard, text) end
+			notify("ดีบักแสงเสร็จ: คัดลอกผลลง clipboard แล้ว (และอยู่ใน All DeBug)")
+		end)
+	end
+
+	function Light.shutdown()
+		Light.cancelWatch()
+		pcall(function() RunService:UnbindFromRenderStep(Light.STEP) end)
+		for fx, sc in pairs(FxScopes) do
+			sc.clear()
+			FxScopes[fx] = nil
+		end
+	end
+
+	pcall(function() RunService:UnbindFromRenderStep(Light.STEP) end)
+	pcall(function()
+		RunService:BindToRenderStep(Light.STEP, Enum.RenderPriority.Last.Value, function()
+			safeRun("lighting", lightEnforce)
+		end)
+	end)
+end
+
+-- ==================== ESP ====================
+local ESP = { staticDirty = true, staticAt = 0, static = {} }
+do
+	local function findPath(root, pathTable)
+		local cur = root
+		for _, name in ipairs(pathTable) do
+			cur = cur:FindFirstChild(name)
+			if not cur then return nil end
+		end
+		return cur
+	end
+
+	-- จับ "คำเต็ม": Monk, Monk_1, MonkNPC, NPC_Monk ผ่าน แต่ Monkey ไม่ผ่าน
+	local function nameHasWord(name, lower, kw)
+		local init = 1
+		while true do
+			local s, e = string.find(lower, kw, init, true)
+			if not s then return false end
+			local after = string.sub(name, e + 1, e + 1)
+			local before = string.sub(name, s - 1, s - 1)
+			local afterOk = (after == "") or (not string.match(after, "%l"))
+			local beforeOk = (s == 1) or (not string.match(before, "%a")) or string.match(string.sub(name, s, s), "%u") ~= nil
+			if afterOk and beforeOk then return true end
+			init = s + 1
+		end
+	end
+
+	local ChildrenCache = setmetatable({}, { __mode = "k" })
+	local function getChildrenCached(folder)
+		local now = os.clock()
+		local c = ChildrenCache[folder]
+		if c and now - c.t < 0.5 then return c.list end
+		local list = folder:GetChildren()
+		ChildrenCache[folder] = { t = now, list = list }
+		return list
+	end
+
+	local function getTargetAnchor(obj)
+		if not obj then return nil end
+		if obj:IsA("BasePart") then return obj end
+		if obj:IsA("Model") then
+			return obj.PrimaryPart
+				or obj:FindFirstChild("HumanoidRootPart")
+				or obj:FindFirstChild("Head")
+				or obj:FindFirstChildWhichIsA("BasePart", true)
+		end
+		return obj:FindFirstChildWhichIsA("BasePart", true)
+	end
+
+	-- cache anchor + จำว่า "หาไม่เจอ" ไว้ 2 วินาที (ไม่ค้นลึกทุก tick)
+	local AnchorCache = setmetatable({}, { __mode = "k" })
+	local AnchorMiss = setmetatable({}, { __mode = "k" })
+	local function getAnchorCached(target)
+		local a = AnchorCache[target]
+		if a and a.Parent then return a end
+		local missUntil = AnchorMiss[target]
+		if missUntil and os.clock() < missUntil then return nil end
+		a = getTargetAnchor(target)
+		if a then
+			AnchorCache[target] = a
+			AnchorMiss[target] = nil
+		else
+			AnchorCache[target] = nil
+			AnchorMiss[target] = os.clock() + 2
+		end
+		return a
+	end
+
+	local function getHumanoid(obj)
+		if not obj then return nil end
+		if obj:IsA("Model") then
+			local direct = obj:FindFirstChildOfClass("Humanoid")
+			if direct then return direct end
+			local deep = obj:FindFirstChildWhichIsA("Humanoid", true)
+			if deep then return deep end
+		end
+		local parent = obj.Parent
+		if parent and parent:IsA("Model") then
+			return parent:FindFirstChildWhichIsA("Humanoid", true)
+		end
+		return nil
+	end
+
+	-- ---------- Dynamic index ----------
+	local Dyn = { started = false, sets = {}, index = {}, scope = nil, token = 0, idleSince = nil }
+	for key in pairs(DYN_DEFS) do
+		Dyn.sets[key] = {}
+	end
+
+	local function dynConsider(inst)
+		if Dyn.index[inst] then return end
+		if not inst:IsA("Model") then return end
+
+		local name = inst.Name
+		local lower = string.lower(name)
+		for key, def in pairs(DYN_DEFS) do
+			if nameHasWord(name, lower, def.kw) then
+				if Players:GetPlayerFromCharacter(inst) then return end
+				local p = inst.Parent
+				while p and p ~= Workspace do
+					if p:IsA("Model") and (Dyn.index[p] or Players:GetPlayerFromCharacter(p)) then
+						return
+					end
+					p = p.Parent
+				end
+				Dyn.index[inst] = key
+				Dyn.sets[key][inst] = true
+				return
+			end
+		end
+	end
+
+	local function startDynamicIndex()
+		if Dyn.started then return end
+		Dyn.started = true
+		Dyn.token = Dyn.token + 1
+		local token = Dyn.token
+		local sc = newScope()
+		Dyn.scope = sc
+
+		sc.bind(Workspace.DescendantAdded, function(inst) dynConsider(inst) end)
+		sc.bind(Workspace.DescendantRemoving, function(inst)
+			local key = Dyn.index[inst]
+			if key then
+				Dyn.sets[key][inst] = nil
+				Dyn.index[inst] = nil
+			end
+		end)
+
+		-- สแกนรอบแรกแบบแบ่งเฟรม (BFS ทีละชั้น ไม่เรียก GetDescendants ก้อนใหญ่) ยกเลิกได้ด้วย token
+		task.spawn(function()
+			local queue, qi, qn = { Workspace }, 1, 1
+			local steps = 0
+			while qi <= qn do
+				local node = queue[qi]
+				queue[qi] = nil
+				qi = qi + 1
+				if Unloaded or Dyn.token ~= token then return end
+				local okc, kids = pcall(function() return node:GetChildren() end)
+				if okc then
+					for _, k in ipairs(kids) do
+						pcall(dynConsider, k)
+						qn = qn + 1
+						queue[qn] = k
+					end
+				end
+				steps = steps + 1
+				if steps % 200 == 0 then task.wait() end
+			end
+		end)
+		dbg("SYS", "เริ่ม dynamic index (สมิง/เปรต/กระหัง/กระสือ/พระ)")
+	end
+
+	local function stopDynamicIndex()
+		if not Dyn.started then return end
+		Dyn.started = false
+		Dyn.token = Dyn.token + 1
+		if Dyn.scope then
+			Dyn.scope.clear()
+			Dyn.scope = nil
+		end
+		table.clear(Dyn.index)
+		for _, set in pairs(Dyn.sets) do
+			table.clear(set)
+		end
+		dbg("SYS", "หยุด dynamic index")
+	end
+
+	local function needsDynamicScan()
+		for _, def in pairs(DYN_DEFS) do
+			if Settings.Categories[def.cat] or Settings.Items[def.item] then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function updateDynamicIndex()
+		if Settings.ESPEnabled and needsDynamicScan() then
+			Dyn.idleSince = nil
+			startDynamicIndex()
+		elseif Dyn.started then
+			local now = os.clock()
+			Dyn.idleSince = Dyn.idleSince or now
+			if now - Dyn.idleSince >= DYN_IDLE_STOP then
+				Dyn.idleSince = nil
+				stopDynamicIndex()
+			end
+		end
+	end
+
+	-- ---------- Entries ----------
+	local ActiveESP = {}
+
+	local function clearESP(target)
+		local entry = ActiveESP[target]
+		if not entry then return end
+		if entry.Highlight then pcall(function() entry.Highlight:Destroy() end) end
+		if entry.Billboard then pcall(function() entry.Billboard:Destroy() end) end
+		ActiveESP[target] = nil
+	end
+
+	local function clearAllESP()
+		for target in pairs(ActiveESP) do
+			clearESP(target)
+		end
+	end
+
+	local function ensureESP(item, anchor)
+		local target = item.target
+		if not target or not target.Parent then return nil end
+
+		local entry = ActiveESP[target]
+		if not entry then
+			entry = {}
+			local uiParent = getUiParent()
+
+			local hl = Instance.new("Highlight")
+			hl.Name = NAME_CHAMS
+			-- Model / BasePart / กลุ่ม (Folder ฯลฯ): พยายาม adorn ทั้งกลุ่ม ถ้าไม่รับให้ใช้ anchor
+			local okA = pcall(function() hl.Adornee = target end)
+			if not okA or hl.Adornee ~= target then
+				hl.Adornee = anchor
+			end
+			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			hl.Enabled = false
+			pcall(function() hl.Parent = uiParent end)
+			if not hl.Parent then hl.Parent = target end
+
+			local bb = Instance.new("BillboardGui")
+			bb.Name = NAME_LABEL
+			bb.Adornee = anchor
+			bb.AlwaysOnTop = true
+			bb.Size = UDim2.new(0, 210, 0, 56)
+			bb.StudsOffset = Vector3.new(0, 3.2, 0)
+
+			local label = Instance.new("TextLabel")
+			label.Name = "InfoLabel"
+			label.BackgroundTransparency = 1
+			label.Position = UDim2.new(0, 0, 0, 0)
+			label.Size = UDim2.new(1, 0, 0, 32)
+			label.Font = Enum.Font.GothamBold
+			label.TextSize = 13
+			label.TextStrokeTransparency = 0.25
+			label.TextStrokeColor3 = Color3.new(0, 0, 0)
+			label.Parent = bb
+
+			local hpBg = Instance.new("Frame")
+			hpBg.Name = "HPBg"
+			hpBg.AnchorPoint = Vector2.new(0.5, 0)
+			hpBg.Position = UDim2.new(0.5, 0, 0, 36)
+			hpBg.Size = UDim2.new(0.72, 0, 0, 7)
+			hpBg.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+			hpBg.BorderSizePixel = 0
+			hpBg.Parent = bb
+
+			local hpCorner = Instance.new("UICorner")
+			hpCorner.CornerRadius = UDim.new(0, 3)
+			hpCorner.Parent = hpBg
+
+			local hpFill = Instance.new("Frame")
+			hpFill.Name = "HPFill"
+			hpFill.Size = UDim2.new(1, 0, 1, 0)
+			hpFill.BackgroundColor3 = Color3.fromRGB(80, 255, 110)
+			hpFill.BorderSizePixel = 0
+			hpFill.Parent = hpBg
+
+			local hpFillCorner = Instance.new("UICorner")
+			hpFillCorner.CornerRadius = UDim.new(0, 3)
+			hpFillCorner.Parent = hpFill
+
+			local okBb = pcall(function() bb.Parent = uiParent end)
+			if not okBb or not bb.Parent then
+				local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+				bb.Parent = pg or anchor
+			end
+
+			entry.Highlight = hl
+			entry.Billboard = bb
+			entry.Label = label
+			entry.HPBg = hpBg
+			entry.HPFill = hpFill
+			ActiveESP[target] = entry
+		elseif entry.Anchor ~= anchor then
+			entry.Billboard.Adornee = anchor
+			if target:IsA("BasePart") then
+				entry.Highlight.Adornee = target
+			elseif entry.Highlight.Adornee == nil then
+				entry.Highlight.Adornee = anchor
+			end
+		end
+
+		entry.Anchor = anchor
+
+		if item.hasHealth then
+			local hum = entry.Humanoid
+			if (not hum or not hum.Parent) and os.clock() >= (entry.NextHumLookup or 0) then
+				entry.Humanoid = getHumanoid(target)
+				entry.NextHumLookup = os.clock() + 1
+			end
+		else
+			entry.Humanoid = nil
+		end
+
+		return entry
+	end
+
+	-- รายการ "คงที่" (สิ่งของ/แร่/โฟลเดอร์) สร้างใหม่เป็นช่วง ไม่ใช่ทุก tick
+	local function buildStatic()
+		local list, seen = {}, {}
+		local function add(obj, label, ckey, hasHealth, priority, ore)
+			if obj and obj.Parent and not seen[obj] then
+				seen[obj] = true
+				list[#list + 1] = {
+					target = obj, name = label, ckey = ckey,
+					hasHealth = hasHealth == true, priority = priority == true, ore = ore == true,
+				}
+			end
+		end
+
+		for _, def in ipairs(AREA_DEFS) do
+			if Settings.Categories.Area or Settings.Items[def.item] then
+				add(findPath(Workspace, def.path), def.name, def.item, false, true, false)
+			end
+		end
+
+		for _, def in ipairs(ORE_DEFS) do
+			if Settings.Categories.Ores or Settings.Items[def.item] then
+				local folder = findPath(Workspace, def.path)
+				if folder then
+					for _, child in ipairs(getChildrenCached(folder)) do
+						add(child, def.name, def.item, false, false, true)
+					end
+				end
+			end
+		end
+
+		for _, def in ipairs(FOLDER_DEFS) do
+			local wanted, any = {}, false
+			for _, e in ipairs(def.entries) do
+				if Settings.Categories[def.cat] or Settings.Items[e.item] then
+					wanted[e.key] = e
+					any = true
+				end
+			end
+			if any then
+				local folder = findPath(Workspace, def.path)
+				if folder then
+					for _, child in ipairs(getChildrenCached(folder)) do
+						local e = wanted[string.lower(child.Name)]
+						if e then
+							add(child, e.label, e.item, true, false, false)
+						end
+					end
+				end
+			end
+		end
+
+		ESP.static = list
+		ESP.staticAt = os.clock()
+		ESP.staticDirty = false
+	end
+
+	-- รายการ "เคลื่อนที่" (dynamic index + ผู้เล่น) สร้างทุก tick (จำนวนน้อย)
+	local function collectDynamic()
+		local list = {}
+		for key, def in pairs(DYN_DEFS) do
+			if Settings.Categories[def.cat] or Settings.Items[def.item] then
+				local set = Dyn.sets[key]
+				for obj in pairs(set) do
+					if obj.Parent then
+						list[#list + 1] = { target = obj, name = def.label, ckey = def.item, hasHealth = true, priority = false, ore = false }
+					else
+						set[obj] = nil
+						Dyn.index[obj] = nil
+					end
+				end
+			end
+		end
+		if Settings.Categories.Players then
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= LocalPlayer and plr.Character then
+					list[#list + 1] = {
+						target = plr.Character, name = "ผู้เล่น: " .. plr.DisplayName,
+						ckey = "Players", hasHealth = true, priority = false, ore = false,
+					}
+				end
+			end
+		end
+		return list
+	end
+
+	local function chamColors(ckey)
+		if not Settings.UseGlobalChams then
+			local c = Settings.ItemColors[ckey]
+			if c then return c.Fill, c.Outline end
+		end
+		return Settings.FillColor, Settings.OutlineColor
+	end
+
+	local function pushCand(item, originPos, maxDist, ignoreLimit, cands, candSeen)
+		local target = item.target
+		if not target.Parent or candSeen[target] then return end
+		local anchor = getAnchorCached(target)
+		if not anchor then return end
+		local dist = (anchor.Position - originPos).Magnitude
+		local lim = item.ore and math.min(Settings.OreDistance, maxDist) or maxDist
+		if dist > lim then return end
+		candSeen[target] = true
+		cands[#cands + 1] = { item = item, anchor = anchor, dist = dist, pri = (ignoreLimit and item.priority == true) }
+	end
+
+	function ESP.tick()
+		updateDynamicIndex()
+
+		if not Settings.ESPEnabled then
+			if next(ActiveESP) ~= nil then clearAllESP() end
 			return
 		end
-	end
-end
 
-local function startDynamicIndex()
-	if Dyn.started then return end
-	Dyn.started = true
-	Dyn.token = Dyn.token + 1
-	local token = Dyn.token
-
-	Dyn.conns[#Dyn.conns + 1] = bind(Workspace.DescendantAdded, function(inst)
-		dynConsider(inst)
-	end)
-	Dyn.conns[#Dyn.conns + 1] = bind(Workspace.DescendantRemoving, function(inst)
-		local key = Dyn.index[inst]
-		if key then
-			Dyn.sets[key][inst] = nil
-			Dyn.index[inst] = nil
-		end
-	end)
-
-	-- สแกนรอบแรกแบบแบ่งเฟรม (ไม่กระตุก) ยกเลิกได้ด้วย token
-	task.spawn(function()
-		local ok, all = pcall(function() return Workspace:GetDescendants() end)
-		if not ok or not all then return end
-		for i, inst in ipairs(all) do
-			if Unloaded or Dyn.token ~= token then return end
-			pcall(dynConsider, inst)
-			if i % 400 == 0 then task.wait() end
-		end
-	end)
-end
-
-local function stopDynamicIndex()
-	if not Dyn.started then return end
-	Dyn.started = false
-	Dyn.token = Dyn.token + 1
-	for _, c in ipairs(Dyn.conns) do
-		pcall(function() c:Disconnect() end)
-	end
-	table.clear(Dyn.conns)
-	table.clear(Dyn.index)
-	for _, set in pairs(Dyn.sets) do
-		table.clear(set)
-	end
-end
-
-local function needsDynamicScan()
-	for _, def in pairs(DYN_DEFS) do
-		if Settings.Categories[def.cat] or Settings.Items[def.item] then
-			return true
-		end
-	end
-	return false
-end
-
--- เริ่มเมื่อมีเป้าหมายที่ต้องใช้ / หยุดเมื่อไม่ใช้ต่อเนื่อง DYN_IDLE_STOP วินาที
-local function updateDynamicIndex()
-	if Settings.ESPEnabled and needsDynamicScan() then
-		Dyn.idleSince = nil
-		startDynamicIndex()
-	elseif Dyn.started then
-		local now = os.clock()
-		Dyn.idleSince = Dyn.idleSince or now
-		if now - Dyn.idleSince >= DYN_IDLE_STOP then
-			Dyn.idleSince = nil
-			stopDynamicIndex()
-		end
-	end
-end
-
--- ==================== ESP: ENTRIES ====================
-local ActiveESP = {}
-
-local function clearESP(target)
-	local entry = ActiveESP[target]
-	if not entry then return end
-	if entry.Highlight then pcall(function() entry.Highlight:Destroy() end) end
-	if entry.Billboard then pcall(function() entry.Billboard:Destroy() end) end
-	ActiveESP[target] = nil
-end
-
-local function clearAllESP()
-	for target in pairs(ActiveESP) do
-		clearESP(target)
-	end
-end
-
-local function ensureESP(item, anchor)
-	local target = item.target
-	if not target or not target.Parent then return nil end
-
-	local entry = ActiveESP[target]
-	if not entry then
-		entry = {}
-		local uiParent = getUiParent()
-
-		local hl = Instance.new("Highlight")
-		hl.Name = NAME_CHAMS
-		hl.Adornee = target:IsA("Model") and target or anchor
-		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		hl.Enabled = false
-		pcall(function() hl.Parent = uiParent end)
-		if not hl.Parent then hl.Parent = target end
-
-		local bb = Instance.new("BillboardGui")
-		bb.Name = NAME_LABEL
-		bb.Adornee = anchor
-		bb.AlwaysOnTop = true
-		bb.Size = UDim2.new(0, 210, 0, 56)
-		bb.StudsOffset = Vector3.new(0, 3.2, 0)
-
-		local label = Instance.new("TextLabel")
-		label.Name = "InfoLabel"
-		label.BackgroundTransparency = 1
-		label.Position = UDim2.new(0, 0, 0, 0)
-		label.Size = UDim2.new(1, 0, 0, 32)
-		label.Font = Enum.Font.GothamBold
-		label.TextSize = 13
-		label.TextStrokeTransparency = 0.25
-		label.TextStrokeColor3 = Color3.new(0, 0, 0)
-		label.Parent = bb
-
-		local hpBg = Instance.new("Frame")
-		hpBg.Name = "HPBg"
-		hpBg.AnchorPoint = Vector2.new(0.5, 0)
-		hpBg.Position = UDim2.new(0.5, 0, 0, 36)
-		hpBg.Size = UDim2.new(0.72, 0, 0, 7)
-		hpBg.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
-		hpBg.BorderSizePixel = 0
-		hpBg.Parent = bb
-
-		local hpCorner = Instance.new("UICorner")
-		hpCorner.CornerRadius = UDim.new(0, 3)
-		hpCorner.Parent = hpBg
-
-		local hpFill = Instance.new("Frame")
-		hpFill.Name = "HPFill"
-		hpFill.Size = UDim2.new(1, 0, 1, 0)
-		hpFill.BackgroundColor3 = Color3.fromRGB(80, 255, 110)
-		hpFill.BorderSizePixel = 0
-		hpFill.Parent = hpBg
-
-		local hpFillCorner = Instance.new("UICorner")
-		hpFillCorner.CornerRadius = UDim.new(0, 3)
-		hpFillCorner.Parent = hpFill
-
-		local okBb = pcall(function() bb.Parent = uiParent end)
-		if not okBb or not bb.Parent then
-			local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-			bb.Parent = pg or anchor
+		if ESP.staticDirty or os.clock() - ESP.staticAt > STATIC_REFRESH then
+			buildStatic()
 		end
 
-		entry.Highlight = hl
-		entry.Billboard = bb
-		entry.Label = label
-		entry.HPBg = hpBg
-		entry.HPFill = hpFill
-		ActiveESP[target] = entry
-	elseif entry.Anchor ~= anchor then
-		-- anchor เปลี่ยน (PrimaryPart/Head ถูกแทนที่) -> ผูกใหม่
-		entry.Billboard.Adornee = anchor
-		if not target:IsA("Model") then
-			entry.Highlight.Adornee = anchor
+		local cam = Workspace.CurrentCamera
+		local _, root = getCharHumanoid()
+		local originPos = root and root.Position or (cam and cam.CFrame.Position or Vector3.zero)
+
+		-- 1) คัดเฉพาะที่อยู่ในระยะ (ยังไม่สร้าง GUI)
+		local cands, candSeen = {}, {}
+		local maxDist = Settings.MaxDistance
+		local ignoreLimit = Settings.ItemsIgnoreLimit
+		for _, item in ipairs(ESP.static) do
+			pushCand(item, originPos, maxDist, ignoreLimit, cands, candSeen)
 		end
-	end
-
-	entry.Anchor = anchor
-
-	-- cache Humanoid (ค้นใหม่ได้อย่างมากวินาทีละครั้ง)
-	if item.hasHealth then
-		local hum = entry.Humanoid
-		if (not hum or not hum.Parent) and os.clock() >= (entry.NextHumLookup or 0) then
-			entry.Humanoid = getHumanoid(target)
-			entry.NextHumLookup = os.clock() + 1
+		for _, item in ipairs(collectDynamic()) do
+			pushCand(item, originPos, maxDist, ignoreLimit, cands, candSeen)
 		end
-	else
-		entry.Humanoid = nil
-	end
+		table.sort(cands, function(a, b)
+			if a.pri ~= b.pri then return a.pri end
+			return a.dist < b.dist
+		end)
 
-	return entry
-end
-
-local function collectTargets()
-	local list = {}
-	local seen = {}
-
-	local function add(obj, label, ckey, hasHealth, priority)
-		if obj and obj.Parent and not seen[obj] then
-			seen[obj] = true
-			list[#list + 1] = { target = obj, name = label, ckey = ckey, hasHealth = hasHealth == true, priority = priority == true }
+		-- 2) สร้าง/อัปเดตเฉพาะ N ตัวที่ใกล้ที่สุด
+		local shown = {}
+		local labelCount, highlightCount = 0, 0
+		local priCount = 0
+		for _, c in ipairs(cands) do
+			if c.pri then priCount = priCount + 1 end
 		end
-	end
+		local hlBudget = math.max(0, math.min(Settings.MaxHighlights, 31 - priCount))
+		for _, c in ipairs(cands) do
+			if not c.pri and labelCount >= Settings.MaxLabels then break end
+			local item, dist = c.item, c.dist
+			local entry = ensureESP(item, c.anchor)
+			if entry then
+				if not c.pri then labelCount = labelCount + 1 end
+				shown[item.target] = true
 
-	-- 1. พื้นที่/สิ่งของ
-	for _, def in ipairs(AREA_DEFS) do
-		if Settings.Categories.Area or Settings.Items[def.item] then
-			add(findPath(Workspace, def.path), def.name, def.item, false, true)
-		end
-	end
+				local fill, outline = chamColors(item.ckey)
+				local showText = Settings.ShowName or Settings.ShowDistance
+				local targetHum = entry.Humanoid
+				local hasValidHP = Settings.ShowHealth and item.hasHealth and targetHum ~= nil
+					and targetHum.Parent ~= nil and targetHum.MaxHealth > 0
 
-	-- 2. แร่ (ทุกชิ้นในโฟลเดอร์)
-	for _, def in ipairs(ORE_DEFS) do
-		if Settings.Categories.Ores or Settings.Items[def.item] then
-			local folder = findPath(Workspace, def.path)
-			if folder then
-				for _, child in ipairs(getChildrenCached(folder)) do
-					add(child, def.name, def.item, false)
-				end
-			end
-		end
-	end
-
-	-- 3. โฟลเดอร์ (สัตว์ / ผีทั่วไป / บอส / สัตว์ร้าย)
-	for _, def in ipairs(FOLDER_DEFS) do
-		local wanted, any = {}, false
-		for _, e in ipairs(def.entries) do
-			if Settings.Categories[def.cat] or Settings.Items[e.item] then
-				wanted[e.key] = e
-				any = true
-			end
-		end
-		if any then
-			local folder = findPath(Workspace, def.path)
-			if folder then
-				for _, child in ipairs(getChildrenCached(folder)) do
-					local e = wanted[string.lower(child.Name)]
-					if e then
-						add(child, e.label, e.item, true)
+				entry.Billboard.Enabled = showText or hasValidHP
+				if entry.Billboard.Enabled then
+					entry.Label.Visible = showText
+					if showText then
+						local parts = {}
+						if Settings.ShowName then table.insert(parts, item.name) end
+						if Settings.ShowDistance then table.insert(parts, string.format("[%.0fm]", dist)) end
+						if hasValidHP then
+							table.insert(parts, string.format("HP: %d/%d", math.floor(targetHum.Health), math.floor(targetHum.MaxHealth)))
+						end
+						entry.Label.Text = table.concat(parts, " ")
+						entry.Label.TextColor3 = Settings.LabelUseChamsColor and fill or Color3.new(1, 1, 1)
 					end
-				end
-			end
-		end
-	end
 
-	-- 4. Dynamic index
-	for key, def in pairs(DYN_DEFS) do
-		if Settings.Categories[def.cat] or Settings.Items[def.item] then
-			local set = Dyn.sets[key]
-			for obj in pairs(set) do
-				if obj.Parent then
-					add(obj, def.label, def.item, true)
-				else
-					set[obj] = nil
-					Dyn.index[obj] = nil
-				end
-			end
-		end
-	end
-
-	-- 5. ผู้เล่น
-	if Settings.Categories.Players then
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if plr ~= LocalPlayer and plr.Character then
-				add(plr.Character, "ผู้เล่น: " .. plr.DisplayName, "Players", true)
-			end
-		end
-	end
-
-	return list
-end
-
-local function chamColors(ckey)
-	if not Settings.UseGlobalChams then
-		local c = Settings.ItemColors[ckey]
-		if c then return c.Fill, c.Outline end
-	end
-	return Settings.FillColor, Settings.OutlineColor
-end
-
-local function espTick()
-	updateDynamicIndex()
-
-	if not Settings.ESPEnabled then
-		if next(ActiveESP) ~= nil then clearAllESP() end
-		return
-	end
-
-	local cam = Workspace.CurrentCamera
-	local _, root = getCharHumanoid()
-	local originPos = root and root.Position or (cam and cam.CFrame.Position or Vector3.zero)
-
-	-- 1) คัดเฉพาะที่อยู่ในระยะ (ยังไม่สร้าง GUI)
-	local cands = {}
-	local maxDist = Settings.MaxDistance
-	local ignoreLimit = Settings.ItemsIgnoreLimit
-	for _, item in ipairs(collectTargets()) do
-		local anchor = getAnchorCached(item.target)
-		if anchor then
-			local dist = (anchor.Position - originPos).Magnitude
-			if dist <= maxDist then
-				cands[#cands + 1] = { item = item, anchor = anchor, dist = dist, pri = (ignoreLimit and item.priority == true) }
-			end
-		end
-	end
-	-- สิ่งของ (pri) มาก่อนเสมอ แล้วเรียงตามระยะ
-	table.sort(cands, function(a, b)
-		if a.pri ~= b.pri then return a.pri end
-		return a.dist < b.dist
-	end)
-
-	-- 2) สร้าง/อัปเดตเฉพาะ N ตัวที่ใกล้ที่สุด
-	local shown = {}
-	local labelCount, highlightCount = 0, 0
-	local priCount = 0
-	for _, c in ipairs(cands) do
-		if c.pri then priCount = priCount + 1 end
-	end
-	-- Roblox แสดง Highlight ได้สูงสุด 31 ตัว: สิ่งของไม่นับโควตา แต่เหลือที่ให้ตัวอื่นเท่าที่เหลือ
-	local hlBudget = math.max(0, math.min(Settings.MaxHighlights, 31 - priCount))
-	for _, c in ipairs(cands) do
-		if not c.pri and labelCount >= Settings.MaxLabels then break end
-		local item, dist = c.item, c.dist
-		local entry = ensureESP(item, c.anchor)
-		if entry then
-			if not c.pri then labelCount = labelCount + 1 end
-			shown[item.target] = true
-
-			local fill, outline = chamColors(item.ckey)
-			local showText = Settings.ShowName or Settings.ShowDistance
-			local targetHum = entry.Humanoid
-			local hasValidHP = Settings.ShowHealth and item.hasHealth and targetHum ~= nil
-				and targetHum.Parent ~= nil and targetHum.MaxHealth > 0
-
-			entry.Billboard.Enabled = showText or hasValidHP
-			if entry.Billboard.Enabled then
-				entry.Label.Visible = showText
-				if showText then
-					local parts = {}
-					if Settings.ShowName then table.insert(parts, item.name) end
-					if Settings.ShowDistance then table.insert(parts, string.format("[%.0fm]", dist)) end
+					entry.HPBg.Visible = hasValidHP
 					if hasValidHP then
-						table.insert(parts, string.format("HP: %d/%d", math.floor(targetHum.Health), math.floor(targetHum.MaxHealth)))
+						local ratio = math.clamp(targetHum.Health / targetHum.MaxHealth, 0, 1)
+						entry.HPFill.Size = UDim2.new(ratio, 0, 1, 0)
+						entry.HPFill.BackgroundColor3 = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(70, 255, 110), ratio)
 					end
-					entry.Label.Text = table.concat(parts, " ")
-					entry.Label.TextColor3 = Settings.LabelUseChamsColor and fill or Color3.new(1, 1, 1)
 				end
 
-				entry.HPBg.Visible = hasValidHP
-				if hasValidHP then
-					local ratio = math.clamp(targetHum.Health / targetHum.MaxHealth, 0, 1)
-					entry.HPFill.Size = UDim2.new(ratio, 0, 1, 0)
-					entry.HPFill.BackgroundColor3 = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(70, 255, 110), ratio)
+				local canHighlight = Settings.ChamsEnabled and (c.pri or highlightCount < hlBudget)
+				entry.Highlight.Enabled = canHighlight
+				if canHighlight then
+					if not c.pri then highlightCount = highlightCount + 1 end
+					entry.Highlight.FillColor = fill
+					entry.Highlight.OutlineColor = outline
+					entry.Highlight.FillTransparency = Settings.FillTransparency
+					entry.Highlight.OutlineTransparency = Settings.OutlineTransparency
 				end
 			end
+		end
 
-			local canHighlight = Settings.ChamsEnabled and (c.pri or highlightCount < hlBudget)
-			entry.Highlight.Enabled = canHighlight
-			if canHighlight then
-				if not c.pri then highlightCount = highlightCount + 1 end
-				entry.Highlight.FillColor = fill
-				entry.Highlight.OutlineColor = outline
-				entry.Highlight.FillTransparency = Settings.FillTransparency
-				entry.Highlight.OutlineTransparency = Settings.OutlineTransparency
+		-- 3) ลบ ESP ของที่ไม่ได้แสดงแล้ว
+		for target in pairs(ActiveESP) do
+			if not shown[target] then
+				clearESP(target)
 			end
 		end
 	end
 
-	-- 3) ลบ ESP ของที่ไม่ได้แสดงแล้ว (หลุดระยะ / ไม่ได้อยู่ใน N ตัวแรก / หายไป)
-	for target in pairs(ActiveESP) do
-		if not shown[target] then
-			clearESP(target)
+	function ESP.clearAll()
+		clearAllESP()
+	end
+
+	function ESP.shutdown()
+		clearAllESP()
+		stopDynamicIndex()
+	end
+
+	function ESP.stats()
+		local act, hl = 0, 0
+		for _, e in pairs(ActiveESP) do
+			act = act + 1
+			if e.Highlight and e.Highlight.Enabled then hl = hl + 1 end
+		end
+		local dynN = 0
+		for _, set in pairs(Dyn.sets) do
+			for _ in pairs(set) do dynN = dynN + 1 end
+		end
+		return { active = act, highlights = hl, static = #ESP.static, dyn = dynN, dynStarted = Dyn.started }
+	end
+end
+
+-- ==================== ANTI-AFK ====================
+local AFK = { conn = nil, count = 0, last = "-" }
+
+local function afkPulse(source)
+	AFK.count = AFK.count + 1
+	AFK.last = os.date("%H:%M:%S")
+	local ok, err = pcall(function()
+		local vu = game:GetService("VirtualUser")
+		vu:CaptureController()
+		vu:ClickButton2(Vector2.new(0, 0))
+	end)
+	dbg("AFK", string.format("%s -> ส่งสัญญาณกันหลุด #%d %s", source, AFK.count, ok and "(สำเร็จ)" or ("(ล้มเหลว: " .. tostring(err) .. ")")))
+end
+
+local function setAntiAFK(on)
+	if on then
+		if AFK.conn then return end
+		local okv = pcall(function() game:GetService("VirtualUser") end)
+		if not okv then
+			notify("ไม่พบ VirtualUser: Anti-AFK อาจใช้ไม่ได้ใน executor นี้")
+		end
+		AFK.conn = LocalPlayer.Idled:Connect(function()
+			if Unloaded then return end
+			afkPulse("Idled")
+		end)
+		dbg("AFK", "เปิด Anti-AFK")
+	else
+		if AFK.conn then
+			pcall(function() AFK.conn:Disconnect() end)
+			AFK.conn = nil
+			dbg("AFK", "ปิด Anti-AFK")
 		end
 	end
 end
@@ -1427,7 +1991,6 @@ local function flyStep(hum, root)
 		local right = cam.CFrame.RightVector
 		local up = cam.CFrame.UpVector
 
-		-- กล้องมองตรงขึ้น/ลง: LookVector แนวราบเป็นศูนย์ -> ใช้ UpVector แทน (กัน NaN)
 		flatLook = flatUnit(look) or flatUnit(look.Y > 0 and -up or up)
 		local flatRight = flatUnit(right)
 
@@ -1441,8 +2004,8 @@ local function flyStep(hum, root)
 
 	local vertical = 0
 	if UserInputService:GetFocusedTextBox() == nil then
-		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then vertical = vertical + 1 end
-		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then vertical = vertical - 1 end
+		if UserInputService:IsKeyDown(Keys.FlyUp) then vertical = vertical + 1 end
+		if UserInputService:IsKeyDown(Keys.FlyDown) then vertical = vertical - 1 end
 	end
 	if FlyUI.up then vertical = vertical + 1 end
 	if FlyUI.down then vertical = vertical - 1 end
@@ -1456,14 +2019,13 @@ local function flyStep(hum, root)
 		flyDir = Vector3.zero
 	end
 
-	if FlyBodyVelocity then
-		FlyBodyVelocity.Velocity = flyDir * speed
+	if Fly.lv then
+		Fly.lv.VectorVelocity = flyDir * speed
 	end
 
 	if flatLook then LastFlatLook = flatLook end
-	if FlyBodyGyro and LastFlatLook then
-		-- ล็อกเฉพาะ yaw ตัวละครไม่เอียงตามกล้อง
-		FlyBodyGyro.CFrame = CFrame.lookAt(root.Position, root.Position + LastFlatLook)
+	if Fly.ao and LastFlatLook then
+		Fly.ao.CFrame = CFrame.lookAt(root.Position, root.Position + LastFlatLook)
 	end
 	hum.PlatformStand = true
 end
@@ -1474,11 +2036,18 @@ local function velocityStep()
 	if not hum then return end
 
 	if V.WalkSpeedEnabled then
-		if Defaults.Walk == nil then
-			Defaults.Walk = hum.WalkSpeed > 0 and hum.WalkSpeed or 16
-		end
 		local ws = math.clamp(V.WalkSpeed, 16, 300)
-		if hum.WalkSpeed ~= ws then hum.WalkSpeed = ws end
+		local cur = hum.WalkSpeed
+		-- ค่าที่ไม่ใช่ของเราที่เขียนไว้ = เกมเพิ่งตั้งเอง (เช่น วิ่ง/สปรินท์) -> จำไว้เป็น "ค่าเดิมของเกม"
+		if cur ~= Defaults.WalkOwn then
+			if cur > 0 then
+				Defaults.Walk = cur
+			elseif Defaults.Walk == nil then
+				Defaults.Walk = 16
+			end
+		end
+		if cur ~= ws then hum.WalkSpeed = ws end
+		Defaults.WalkOwn = ws
 	end
 
 	if V.JumpBoostEnabled then
@@ -1496,7 +2065,7 @@ local function velocityStep()
 
 	if root and V.FlyEnabled then
 		flyStep(hum, root)
-	elseif FlyBodyVelocity or FlyBodyGyro then
+	elseif Fly.lv or Fly.ao or Fly.att then
 		cleanupFly()
 	end
 end
@@ -1521,56 +2090,51 @@ local function physicsStep()
 		clearNoclipParts()
 	end
 
-	-- จดเวลาล่าสุดที่อยู่กลางอากาศ (ไว้ให้โหมดดีบักบอกว่า HP ลดหลังตกหรือไม่)
-	if hum and (V.NoFallDamage or Settings.NoFallDebug) then
-		local now = os.clock()
-		if hum:GetState() == Enum.HumanoidStateType.Freefall or hum.FloorMaterial == Enum.Material.Air then
-			LastAirClock = now
-			if root then
-				local vy = root.AssemblyLinearVelocity.Y
-				if vy < PeakFall then PeakFall = vy end
+	-- ติดตามช่วงลอยกลางอากาศ -> ตอนลงพื้น (ใช้กับโหมดดีบัก NoFall)
+	if hum and root and (V.NoFallDamage or Settings.NoFallDebug) and not V.FlyEnabled then
+		local air = hum:GetState() == Enum.HumanoidStateType.Freefall or hum.FloorMaterial == Enum.Material.Air
+		if air then
+			NF.wasAir = true
+			local vy = root.AssemblyLinearVelocity.Y
+			if vy < NF.peak then NF.peak = vy end
+		elseif NF.wasAir then
+			NF.wasAir = false
+			if Settings.NoFallDebug and NF.peak < -NOFALL_DEBUG_MIN_SPEED then
+				local peak, hp0, t = NF.peak, hum.Health, os.clock()
+				task.delay(0.9, function()
+					if not Unloaded then safeRun("fallreport", reportLanding, peak, t, hp0) end
+				end)
 			end
-		elseif now - LastAirClock > 1.5 then
-			PeakFall = 0
+			NF.peak = 0
+			NF.braking = false
 		end
 	end
 
-	-- NoFall: ตกเร็ว + ใกล้พื้น -> เบรก แล้วคุมความเร็วไว้ที่ค่าปลอดภัยจนถึงพื้น (ไม่แกว่ง)
+	-- NoFall: จำกัดความเร็วตกตาม "ระยะถึงพื้นจริง" ทุกเฟรม (ไม่ล็อกสถานะ ไม่แกว่ง)
 	if hum and root and V.NoFallDamage and not V.FlyEnabled then
 		local vel = root.AssemblyLinearVelocity
-		if hum.FloorMaterial ~= Enum.Material.Air or hum:GetState() == Enum.HumanoidStateType.Swimming then
-			braking = false
-		elseif braking then
-			if vel.Y < NOFALL_SAFE_SPEED then
-				root.AssemblyLinearVelocity = Vector3.new(vel.X, NOFALL_SAFE_SPEED, vel.Z)
-			end
+		local state = hum:GetState()
+		if hum.FloorMaterial ~= Enum.Material.Air or state == Enum.HumanoidStateType.Swimming then
+			NF.braking = false
 		elseif vel.Y < -NOFALL_START_SPEED then
-			local reach = math.abs(vel.Y) * 0.25 + 6
-			if Workspace:Raycast(root.Position, Vector3.new(0, -reach, 0), FallRayParams) then
-				braking = true
-				root.AssemblyLinearVelocity = Vector3.new(vel.X, NOFALL_SAFE_SPEED, vel.Z)
+			local hit = Workspace:Raycast(root.Position, Vector3.new(0, -NOFALL_RAY_RANGE, 0), FallRayParams)
+			if hit then
+				local feet = hum.HipHeight + root.Size.Y * 0.5
+				local dist = math.max(0, hit.Distance - feet)
+				local allowed = math.max(-NOFALL_SAFE_SPEED, dist * NOFALL_BRAKE_GAIN)
+				if -vel.Y > allowed then
+					root.AssemblyLinearVelocity = Vector3.new(vel.X, -allowed, vel.Z)
+					if not NF.braking then
+						NF.braking = true
+						dbg("FALL", string.format("NoFall เบรก: vy=%.0f ระยะถึงพื้น=%.1f -> จำกัด %.0f", vel.Y, dist, allowed))
+					end
+				end
 			end
 		end
 	else
-		braking = false
+		NF.braking = false
 	end
 end
-
-local espAccum = 0
-bind(RunService.RenderStepped, function(dt)
-	if Unloaded then return end
-	safeRun("velocity", velocityStep)
-	espAccum = espAccum + dt
-	if espAccum >= ESP_INTERVAL then
-		espAccum = 0
-		safeRun("esp", espTick)
-	end
-end)
-
-bind(RunService.Stepped, function()
-	if Unloaded then return end
-	safeRun("physics", physicsStep)
-end)
 
 -- ==================== FEATURES (สวิตช์ + sync UI) ====================
 local Feature = {}
@@ -1586,6 +2150,7 @@ local function setFeature(id, value, fromUI)
 	value = value and true or false
 	if f.get() == value then return end
 	f.set(value)
+	dbg("SYS", "สวิตช์ " .. id .. " = " .. tostring(value))
 	if not fromUI and f.el then
 		pcall(function() f.el:Set(value) end)
 	end
@@ -1615,12 +2180,14 @@ defFeature("NoFall",
 		Settings.Velocity.NoFallDamage = v
 		HookState.block = v
 		if v then
-			safeRun("fallscripts", scanFallScripts)
+			startFallWatch()
 			if not installRemoteHook() then
 				notify("executor นี้ไม่รองรับ hookmetamethod: บล็อก remote ไม่ได้ (ใช้ได้เฉพาะการเบรกความเร็ว)")
 			end
 		else
+			stopFallWatch()
 			restoreFallScripts()
+			NF.braking = false
 		end
 	end)
 
@@ -1647,17 +2214,25 @@ defFeature("Fullbright",
 	function() return Settings.Misc.Fullbright end,
 	function(v)
 		Settings.Misc.Fullbright = v
-		safeRun("lighting", applyMiscLighting)
+		safeRun("lighting", Light.apply)
 	end)
 
 defFeature("NoFog",
 	function() return Settings.Misc.NoFog end,
 	function(v)
 		Settings.Misc.NoFog = v
-		safeRun("lighting", applyMiscLighting)
+		safeRun("lighting", Light.apply)
 	end)
 
+defFeature("AntiAFK",
+	function() return AFK.conn ~= nil end,
+	function(v) setAntiAFK(v) end)
+
+setFeature("AntiAFK", true) -- เปิด Anti-AFK เป็นค่าเริ่มต้น (ปิดได้ใน tab Misc)
+
 -- ==================== UNLOAD ====================
+local DebugUI = { visible = false }
+
 local function Unload()
 	if Unloaded then return end
 	Unloaded = true
@@ -1669,7 +2244,11 @@ local function Unload()
 		Settings.NoFallDebug = false
 		HookState.enabled = false
 		HookState.block = false
-		HookState.logging = false
+		HookState.capture = false
+		Debug.capture.out, Debug.capture.inc, Debug.capture.con = false, false, false
+		stopIncoming()
+		stopConsole()
+		stopFallWatch()
 		restoreFallScripts()
 		local hum = select(1, getCharHumanoid())
 		restoreWalk(hum)
@@ -1679,16 +2258,16 @@ local function Unload()
 		if hum then hum.PlatformStand = false end
 	end)
 
-	pcall(clearAllESP)
-	pcall(function() RunService:UnbindFromRenderStep(LIGHT_STEP) end)
+	pcall(Light.shutdown)
+	pcall(ESP.shutdown)
 	pcall(function()
 		if FlyUI.gui then FlyUI.gui:Destroy() FlyUI.gui = nil end
 	end)
+	pcall(function()
+		if DebugUI.destroy then DebugUI.destroy() end
+	end)
 
-	for _, c in ipairs(Connections) do
-		pcall(function() c:Disconnect() end)
-	end
-	table.clear(Connections)
+	RootScope.clear()
 	disconnectCharConns()
 
 	pcall(function() Window:Destroy() end)
@@ -1703,11 +2282,501 @@ pcall(function()
 	Window:OnDestroy(function() Unload() end)
 end)
 
--- ==================== KEYS (เมนู + Unload เท่านั้น) ====================
-local UnloadKey = Enum.KeyCode.End
-local MenuKey = Enum.KeyCode.LeftControl
-local IgnoreKey, IgnoreKeyUntil = nil, 0 -- กันปุ่มที่เพิ่งผูกใหม่ไปสั่ง Unload ทันที (เฉพาะปุ่มนั้น)
+-- ==================== ALL DEBUG: DASHBOARD ====================
+local Perf = { fps = 60 }
 
+local function copyText(text)
+	local fn = setclipboard or toclipboard or (Clipboard and Clipboard.set)
+	if fn then
+		local ok = pcall(fn, text)
+		if ok then return true, "clipboard" end
+	end
+	if writefile then
+		local ok = pcall(writefile, "phm_debug_log.txt", text)
+		if ok then return true, "ไฟล์ phm_debug_log.txt (executor ไม่มี clipboard)" end
+	end
+	return false, "executor ไม่รองรับ clipboard/writefile"
+end
+
+local function getPing()
+	local ok, v = pcall(function()
+		return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+	end)
+	if ok and type(v) == "number" then return v end
+	return nil
+end
+
+do
+	local gui, root, statsLabel, listFrame, pauseBtn, autoBtn
+	local rows, filtered, chipBtns = {}, {}, {}
+	local autoScroll = true
+	local acc = { stat = 0, list = 0 }
+	local ROW_H = IS_MOBILE and 15 or 16
+	local TEXT_SZ = IS_MOBILE and 11 or 12
+	local W, H = IS_MOBILE and 450 or 640, IS_MOBILE and 290 or 440
+	local STAT_H = IS_MOBILE and 56 or 110
+
+	local function mk(class, props, parent)
+		local o = Instance.new(class)
+		for k, v in pairs(props) do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+
+	local function corner(o, r)
+		mk("UICorner", { CornerRadius = UDim.new(0, r) }, o)
+	end
+
+	local function onList(tbl)
+		local keys = {}
+		for k, v in pairs(tbl) do
+			if v then keys[#keys + 1] = tostring(k) end
+		end
+		table.sort(keys)
+		return #keys > 0 and table.concat(keys, ",") or "-"
+	end
+
+	local function settingsSummary()
+		local V, M = Settings.Velocity, Settings.Misc
+		local L = {}
+		L[#L + 1] = string.format("Velocity: Walk=%s(%d) Noclip=%s NoFall=%s Fly=%s(%d) JumpBoost=%s(%d) InfJump=%s(%d)",
+			tostring(V.WalkSpeedEnabled), V.WalkSpeed, tostring(V.Noclip), tostring(V.NoFallDamage),
+			tostring(V.FlyEnabled), V.FlySpeed, tostring(V.JumpBoostEnabled), V.JumpBoost,
+			tostring(V.InfJumpEnabled), V.InfJumpPower)
+		L[#L + 1] = string.format("Misc: Fullbright=%s NoFog=%s AntiAFK=%s", tostring(M.Fullbright), tostring(M.NoFog), tostring(AFK.conn ~= nil))
+		L[#L + 1] = string.format("ESP: master=%s maxDist=%d oreDist=%d maxLabels=%d maxHL=%d chams=%s",
+			tostring(Settings.ESPEnabled), Settings.MaxDistance, Settings.OreDistance, Settings.MaxLabels,
+			Settings.MaxHighlights, tostring(Settings.ChamsEnabled))
+		L[#L + 1] = "ESP categories: " .. onList(Settings.Categories)
+		L[#L + 1] = "ESP items: " .. onList(Settings.Items)
+		L[#L + 1] = "NoFall custom names: " .. (#CustomNames > 0 and table.concat(CustomNames, ",") or "-")
+		L[#L + 1] = string.format("Keys: Menu=%s Unload=%s FlyUp=%s FlyDown=%s",
+			Keys.Menu.Name, Keys.Unload.Name, Keys.FlyUp.Name, Keys.FlyDown.Name)
+		return table.concat(L, "\n")
+	end
+
+	Debug.statsFn = function()
+		local L = {}
+		local ping = getPing()
+		L[#L + 1] = string.format("%s | %s | Place %s | Job %s", PLATFORM, EXECUTOR, tostring(game.PlaceId), string.sub(tostring(game.JobId), 1, 8))
+		L[#L + 1] = string.format("FPS %.0f | Ping %s | Players %d | uptime %.0fs",
+			Perf.fps, ping and string.format("%.0fms", ping) or "?", #Players:GetPlayers(), os.clock() - T0)
+		local es = ESP.stats()
+		L[#L + 1] = string.format("ESP: %s | active %d | highlight %d | static %d | dyn %s(%d)",
+			Settings.ESPEnabled and "ON" or "OFF", es.active, es.highlights, es.static,
+			es.dynStarted and "run" or "stop", es.dyn)
+		L[#L + 1] = string.format("Hook: installed=%s capture=%s block=%s | out %d | in %d | blocked %d | dropped %d",
+			tostring(env.phm_HookInstalled == true), tostring(HookState.capture), tostring(HookState.block),
+			Debug.remoteOut, Debug.remoteIn, HookState.blockedN, HookState.dropped)
+
+		local rc = {}
+		for name, n in pairs(Debug.remoteCounts) do rc[#rc + 1] = { name = name, n = n } end
+		table.sort(rc, function(a, b) return a.n > b.n end)
+		local top = {}
+		for i = 1, math.min(#rc, 4) do
+			top[#top + 1] = string.format("%s x%d", string.sub(rc[i].name, -30), rc[i].n)
+		end
+		L[#L + 1] = "Top remote: " .. (#top > 0 and table.concat(top, " | ") or "-")
+
+		local disabledN = 0
+		for _ in pairs(DisabledScripts) do disabledN = disabledN + 1 end
+		L[#L + 1] = string.format("NoFall: %s | braking=%s | peak %.0f | LocalScript ที่ปิด %d | ชื่อเพิ่มเอง %d",
+			Settings.Velocity.NoFallDamage and "ON" or "OFF", tostring(NF.braking), NF.peak, disabledN, #CustomNames)
+		L[#L + 1] = string.format("AntiAFK: %s | trigger %d | ล่าสุด %s",
+			AFK.conn and "ON" or "OFF", AFK.count, AFK.last)
+
+		local on = {}
+		for id, f in pairs(Feature) do
+			if f.get() then on[#on + 1] = id end
+		end
+		table.sort(on)
+		L[#L + 1] = "Features ON: " .. (#on > 0 and table.concat(on, ", ") or "-")
+		L[#L + 1] = string.format("Log: %d/%d | ERR %d | OUT %d IN %d CON %d FALL %d HP %d",
+			Debug.last - Debug.first + 1, Debug.cap, Debug.errors,
+			Debug.counts.OUT or 0, Debug.counts.IN or 0, Debug.counts.CON or 0,
+			Debug.counts.FALL or 0, Debug.counts.HP or 0)
+		return table.concat(L, "\n")
+	end
+
+	local function computeFiltered()
+		table.clear(filtered)
+		local q = Debug.search
+		for i = Debug.first, Debug.last do
+			local e = Debug.buf[i]
+			if e and Debug.filter[e.cat] then
+				if q == "" then
+					filtered[#filtered + 1] = e
+				else
+					e.low = e.low or string.lower(e.text)
+					if string.find(e.low, q, 1, true) then
+						filtered[#filtered + 1] = e
+					end
+				end
+			end
+		end
+	end
+
+	local function buildExport(onlyFiltered)
+		local out = {}
+		out[#out + 1] = "=== phm.DevHub All DeBug ==="
+		out[#out + 1] = os.date("%Y-%m-%d %H:%M:%S") .. " | " .. PLATFORM .. " | " .. EXECUTOR
+		out[#out + 1] = Debug.statsFn()
+		out[#out + 1] = "--- SETTINGS ---"
+		out[#out + 1] = settingsSummary()
+		local list = {}
+		if onlyFiltered then
+			computeFiltered()
+			list = filtered
+		else
+			for i = Debug.first, Debug.last do
+				local e = Debug.buf[i]
+				if e then list[#list + 1] = e end
+			end
+		end
+		out[#out + 1] = string.format("--- LOG (%d รายการ%s) ---", #list, onlyFiltered and " | เฉพาะที่กรองไว้" or "")
+		for _, e in ipairs(list) do out[#out + 1] = e.line end
+		return table.concat(out, "\n")
+	end
+
+	local function renderRows()
+		if not listFrame then return end
+		local cpY = listFrame.CanvasPosition.Y
+		local first = math.max(1, math.floor(cpY / ROW_H) + 1)
+		for i, slot in ipairs(rows) do
+			local idx = first + i - 1
+			local e = filtered[idx]
+			if e then
+				slot.idx = idx
+				local b = slot.btn
+				b.Position = UDim2.fromOffset(2, (idx - 1) * ROW_H)
+				b.Text = e.line
+				b.TextColor3 = DBG_COLORS[e.cat] or Color3.new(1, 1, 1)
+				b.Visible = true
+			else
+				slot.idx = nil
+				slot.btn.Visible = false
+			end
+		end
+	end
+
+	local function refreshFilter()
+		if not listFrame then return end
+		computeFiltered()
+		local total = #filtered * ROW_H + 4
+		listFrame.CanvasSize = UDim2.fromOffset(0, total)
+		if autoScroll then
+			local y = math.max(0, total - listFrame.AbsoluteWindowSize.Y)
+			listFrame.CanvasPosition = Vector2.new(0, y)
+		end
+		renderRows()
+	end
+
+	local function refreshChips()
+		local allOn = true
+		for _, c in ipairs(DBG_CATS) do
+			if not Debug.filter[c] then allOn = false end
+		end
+		for cat, b in pairs(chipBtns) do
+			local on
+			if cat == "ALL" then on = allOn else on = Debug.filter[cat] end
+			local base = DBG_COLORS[cat] or Color3.fromRGB(90, 120, 200)
+			if on then
+				b.BackgroundColor3 = base:Lerp(Color3.fromRGB(20, 20, 26), 0.55)
+				b.TextColor3 = Color3.new(1, 1, 1)
+			else
+				b.BackgroundColor3 = Color3.fromRGB(38, 38, 46)
+				b.TextColor3 = Color3.fromRGB(130, 130, 140)
+			end
+		end
+	end
+
+	local function doCopy(onlyFiltered)
+		local ok, how = copyText(buildExport(onlyFiltered))
+		if ok then
+			notify("คัดลอกแล้ว -> " .. how)
+		else
+			notify("คัดลอกไม่ได้: " .. how)
+		end
+	end
+
+	local function build()
+		local cam = Workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		W = math.clamp(W, 300, math.max(300, vp.X - 16))
+		H = math.clamp(H, 220, math.max(220, vp.Y - 16))
+		if H < 300 then STAT_H = 50 end
+
+		gui = mk("ScreenGui", {
+			Name = NAME_DBGUI, ResetOnSpawn = false, IgnoreGuiInset = true,
+			DisplayOrder = 150, Enabled = false,
+		}, nil)
+		local okp = pcall(function() gui.Parent = getUiParent() end)
+		if not okp or not gui.Parent then
+			gui.Parent = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+		end
+
+		root = mk("Frame", {
+			Size = UDim2.fromOffset(W, H),
+			Position = UDim2.new(0.5, -W / 2, 0.5, -H / 2),
+			BackgroundColor3 = Color3.fromRGB(20, 20, 26),
+			BorderSizePixel = 0,
+		}, gui)
+		corner(root, 8)
+		mk("UIStroke", { Color = Color3.fromRGB(70, 70, 90), Thickness = 1 }, root)
+
+		-- แถบชื่อ (ลากย้ายได้)
+		local bar = mk("Frame", {
+			Size = UDim2.new(1, 0, 0, 28),
+			BackgroundColor3 = Color3.fromRGB(30, 30, 40),
+			BorderSizePixel = 0,
+		}, root)
+		corner(bar, 8)
+		mk("TextLabel", {
+			Size = UDim2.new(1, -130, 1, 0), Position = UDim2.fromOffset(10, 0),
+			BackgroundTransparency = 1, Text = "phm.DevHub  •  All DeBug",
+			Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Color3.new(1, 1, 1),
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, bar)
+
+		local function mkBtn(parent, text, w, cb)
+			local b = mk("TextButton", {
+				Size = UDim2.fromOffset(w, 22), BackgroundColor3 = Color3.fromRGB(45, 45, 58),
+				Text = text, Font = Enum.Font.GothamMedium, TextSize = 12,
+				TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = true, BorderSizePixel = 0,
+			}, parent)
+			corner(b, 5)
+			b.MouseButton1Click:Connect(cb)
+			return b
+		end
+
+		local closeBtn = mkBtn(bar, "X", 26, function() DebugUI.setVisible(false) end)
+		closeBtn.Position = UDim2.new(1, -30, 0, 3)
+		pauseBtn = mkBtn(bar, "Pause", 62, function()
+			Debug.paused = not Debug.paused
+			pauseBtn.Text = Debug.paused and "Resume" or "Pause"
+			if Debug.paused then
+				autoScroll = false
+				autoBtn.Text = "Auto: OFF"
+			end
+		end)
+		pauseBtn.Position = UDim2.new(1, -98, 0, 3)
+
+		do
+			local dragging, dragStart, startPos = false, nil, nil
+			bar.InputBegan:Connect(function(i)
+				if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+					dragging = true
+					dragStart = i.Position
+					startPos = root.Position
+					i.Changed:Connect(function()
+						if i.UserInputState == Enum.UserInputState.End then dragging = false end
+					end)
+				end
+			end)
+			bind(UserInputService.InputChanged, function(i)
+				if dragging and dragStart and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+					local d = i.Position - dragStart
+					root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+				end
+			end)
+		end
+
+		-- สถิติ (เลื่อนดูได้)
+		local statsScroll = mk("ScrollingFrame", {
+			Position = UDim2.fromOffset(4, 31), Size = UDim2.new(1, -8, 0, STAT_H),
+			BackgroundColor3 = Color3.fromRGB(14, 14, 18), BorderSizePixel = 0,
+			ScrollBarThickness = 4, AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			CanvasSize = UDim2.new(0, 0, 0, 0),
+		}, root)
+		corner(statsScroll, 5)
+		statsLabel = mk("TextLabel", {
+			Position = UDim2.fromOffset(6, 3), Size = UDim2.new(1, -12, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+			Font = Enum.Font.Code, TextSize = TEXT_SZ - 1, TextColor3 = Color3.fromRGB(190, 230, 255),
+			TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+			TextWrapped = true, Text = "",
+		}, statsScroll)
+
+		-- แถวตัวกรอง
+		local chipsY = 31 + STAT_H + 4
+		local chipFrame = mk("ScrollingFrame", {
+			Position = UDim2.fromOffset(4, chipsY), Size = UDim2.new(1, -112, 0, 22),
+			BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0,
+			ScrollingDirection = Enum.ScrollingDirection.X,
+			AutomaticCanvasSize = Enum.AutomaticSize.X, CanvasSize = UDim2.new(0, 0, 0, 0),
+		}, root)
+		mk("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 3),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, chipFrame)
+
+		local function addChip(label, cat, order)
+			local b = mk("TextButton", {
+				Size = UDim2.fromOffset(14 + #label * 7, 22), LayoutOrder = order,
+				Text = label, Font = Enum.Font.GothamMedium, TextSize = 11,
+				AutoButtonColor = false, BorderSizePixel = 0,
+				BackgroundColor3 = Color3.fromRGB(38, 38, 46),
+			}, chipFrame)
+			corner(b, 5)
+			chipBtns[cat] = b
+			b.MouseButton1Click:Connect(function()
+				if cat == "ALL" then
+					local allOn = true
+					for _, c in ipairs(DBG_CATS) do
+						if not Debug.filter[c] then allOn = false end
+					end
+					for _, c in ipairs(DBG_CATS) do Debug.filter[c] = not allOn end
+				else
+					Debug.filter[cat] = not Debug.filter[cat]
+				end
+				refreshChips()
+				refreshFilter()
+			end)
+		end
+		addChip("ALL", "ALL", 0)
+		for i, c in ipairs(DBG_CATS) do addChip(c, c, i) end
+
+		local search = mk("TextBox", {
+			Position = UDim2.new(1, -104, 0, chipsY), Size = UDim2.fromOffset(100, 22),
+			BackgroundColor3 = Color3.fromRGB(14, 14, 18), BorderSizePixel = 0,
+			PlaceholderText = "ค้นหา...", PlaceholderColor3 = Color3.fromRGB(110, 110, 120),
+			Text = "", ClearTextOnFocus = false, Font = Enum.Font.Code, TextSize = 12,
+			TextColor3 = Color3.new(1, 1, 1), TextXAlignment = Enum.TextXAlignment.Left,
+		}, root)
+		corner(search, 5)
+		search:GetPropertyChangedSignal("Text"):Connect(function()
+			Debug.search = string.lower(search.Text)
+			refreshFilter()
+		end)
+
+		-- รายการ log (virtual list: สร้างแค่แถวที่มองเห็น)
+		local listY = chipsY + 26
+		local botY = H - 30
+		local listH = botY - listY - 3
+		listFrame = mk("ScrollingFrame", {
+			Position = UDim2.fromOffset(4, listY), Size = UDim2.new(1, -8, 0, listH),
+			BackgroundColor3 = Color3.fromRGB(12, 12, 16), BorderSizePixel = 0,
+			ScrollBarThickness = 6, CanvasSize = UDim2.new(0, 0, 0, 0),
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+		}, root)
+		corner(listFrame, 5)
+		local poolN = math.ceil(listH / ROW_H) + 3
+		for _ = 1, poolN do
+			local b = mk("TextButton", {
+				Size = UDim2.new(1, -10, 0, ROW_H), BackgroundTransparency = 1, Visible = false,
+				Text = "", Font = Enum.Font.Code, TextSize = TEXT_SZ, AutoButtonColor = false,
+				TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+				TextColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+			}, listFrame)
+			local slot = { btn = b, idx = nil }
+			b.MouseButton1Click:Connect(function()
+				local e = slot.idx and filtered[slot.idx]
+				if e then
+					local ok, how = copyText(e.line)
+					notify(ok and ("คัดลอกบรรทัดแล้ว -> " .. how) or ("คัดลอกไม่ได้: " .. how))
+				end
+			end)
+			rows[#rows + 1] = slot
+		end
+		listFrame:GetPropertyChangedSignal("CanvasPosition"):Connect(renderRows)
+
+		-- แถบล่าง
+		local bottom = mk("Frame", {
+			Position = UDim2.fromOffset(4, botY), Size = UDim2.new(1, -8, 0, 26),
+			BackgroundTransparency = 1,
+		}, root)
+		mk("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4),
+			SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Center,
+		}, bottom)
+		local b1 = mkBtn(bottom, "Copy All", 82, function() doCopy(false) end)
+		b1.LayoutOrder = 1
+		b1.BackgroundColor3 = Color3.fromRGB(40, 110, 70)
+		local b2 = mkBtn(bottom, "Copy Filtered", 98, function() doCopy(true) end)
+		b2.LayoutOrder = 2
+		local b3 = mkBtn(bottom, "Clear", 56, function() DebugUI.clear() end)
+		b3.LayoutOrder = 3
+		autoBtn = mkBtn(bottom, "Auto: ON", 76, function()
+			autoScroll = not autoScroll
+			autoBtn.Text = autoScroll and "Auto: ON" or "Auto: OFF"
+			if autoScroll then refreshFilter() end
+		end)
+		autoBtn.LayoutOrder = 4
+
+		refreshChips()
+	end
+
+	function DebugUI.clear()
+		Debug.buf = {}
+		Debug.first, Debug.last = 1, 0
+		for _, c in ipairs(DBG_CATS) do Debug.counts[c] = 0 end
+		Debug.errors = 0
+		Debug.dirty = true
+		if gui then refreshFilter() end
+	end
+
+	function DebugUI.copyAll()
+		doCopy(false)
+	end
+
+	function DebugUI.setVisible(v)
+		v = v and true or false
+		if v and not gui then build() end
+		DebugUI.visible = v
+		if gui then
+			gui.Enabled = v
+			if v then
+				statsLabel.Text = Debug.statsFn()
+				refreshFilter()
+			end
+		end
+	end
+
+	function DebugUI.update(dt)
+		if not DebugUI.visible or not gui then return end
+		acc.stat = acc.stat + dt
+		acc.list = acc.list + dt
+		if acc.stat >= 0.5 then
+			acc.stat = 0
+			statsLabel.Text = Debug.statsFn()
+		end
+		if Debug.dirty and acc.list >= 0.2 and not Debug.paused then
+			acc.list = 0
+			Debug.dirty = false
+			refreshFilter()
+		end
+	end
+
+	function DebugUI.destroy()
+		if gui then
+			pcall(function() gui:Destroy() end)
+			gui = nil
+		end
+		DebugUI.visible = false
+	end
+end
+
+-- ==================== MAIN LOOPS ====================
+local espAccum = 0
+bind(RunService.RenderStepped, function(dt)
+	if Unloaded then return end
+	Perf.fps = Perf.fps * 0.9 + (1 / math.max(dt, 1e-3)) * 0.1
+	safeRun("velocity", velocityStep)
+	if HookState.qn > 0 then safeRun("remotes", flushRemoteQueue) end
+	espAccum = espAccum + dt
+	if espAccum >= (Settings.LowPerf and 0.15 or 0.1) then
+		espAccum = 0
+		safeRun("esp", ESP.tick)
+	end
+	if DebugUI.visible then safeRun("debugui", DebugUI.update, dt) end
+end)
+
+bind(RunService.Stepped, function()
+	if Unloaded then return end
+	safeRun("physics", physicsStep)
+end)
+
+-- ==================== KEYS ====================
 local function keyFromName(name)
 	if typeof(name) == "EnumItem" then name = name.Name end
 	if type(name) ~= "string" then return nil end
@@ -1716,365 +2785,475 @@ local function keyFromName(name)
 	return nil
 end
 
-if HAS_KEYBOARD then
-	bind(UserInputService.InputBegan, function(input, gameProcessed)
-		if gameProcessed or Unloaded then return end
-		if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
-		if input.KeyCode == IgnoreKey and os.clock() < IgnoreKeyUntil then return end
-		if input.KeyCode == UnloadKey then
-			Unload()
-		end
-	end)
+local function keyConflict(which, kc)
+	for name, cur in pairs(Keys) do
+		if name ~= which and cur == kc then return name end
+	end
+	return nil
 end
+
+-- ทำงานตลอด (แท็บเล็ต/จอสัมผัสที่ต่อคีย์บอร์ดทีหลังก็ใช้ได้)
+bind(UserInputService.InputBegan, function(input, gameProcessed)
+	if gameProcessed or Unloaded then return end
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+	if input.KeyCode == IgnoreKey and os.clock() < IgnoreKeyUntil then return end
+	if input.KeyCode == Keys.Unload then
+		Unload()
+	end
+end)
+
+pcall(function() Window:SetToggleKey(Keys.Menu) end)
 
 -- ==================== WINDUI TABS ====================
-local function featureToggle(tab, id, title)
-	local f = Feature[id]
-	f.el = tab:Toggle({
-		Title = title,
-		Value = f.get(),
-		Callback = function(v) setFeature(id, v, true) end,
-	})
-end
-
-local function simpleToggle(tab, title, tbl, key)
-	tab:Toggle({ Title = title, Value = tbl[key], Callback = function(v) tbl[key] = v end })
-end
-
-local function itemToggle(tab, key)
-	simpleToggle(tab, LabelOf[key], Settings.Items, key)
-end
-
-local function itemToggles(tab, keys)
-	for _, key in ipairs(keys) do itemToggle(tab, key) end
-end
-
-local function folderKeys(cat)
-	local keys = {}
-	for _, def in ipairs(FOLDER_DEFS) do
-		if def.cat == cat then
-			for _, e in ipairs(def.entries) do table.insert(keys, e.item) end
-		end
+do
+	local function featureToggle(tab, id, title)
+		local f = Feature[id]
+		f.el = tab:Toggle({
+			Title = title,
+			Value = f.get(),
+			Callback = function(v) setFeature(id, v, true) end,
+		})
 	end
-	return keys
-end
 
-local AREA_KEYS, ORE_KEYS = {}, {}
-for _, d in ipairs(AREA_DEFS) do table.insert(AREA_KEYS, d.item) end
-for _, d in ipairs(ORE_DEFS) do table.insert(ORE_KEYS, d.item) end
+	local function markDirty()
+		ESP.staticDirty = true
+	end
 
--- Tab: ตั้งค่า ESP
-local MainTab = Window:Tab({ Title = "ตั้งค่า ESP", Icon = "sliders" })
-MainTab:Section({ Title = "การแสดงผล & ระยะ" })
-featureToggle(MainTab, "ESP", "เปิด ESP (Master)")
-MainTab:Slider({
-	Title = "ระยะ ESP สูงสุด (0 - 2000)",
-	Value = { Min = 0, Max = 2000, Default = Settings.MaxDistance },
-	Step = 10,
-	Callback = function(v) Settings.MaxDistance = v end
-})
-MainTab:Slider({
-	Title = "จำนวนป้าย/ESP สูงสุด (เอาตัวใกล้สุดก่อน)",
-	Value = { Min = 10, Max = 200, Default = Settings.MaxLabels },
-	Step = 5,
-	Callback = function(v) Settings.MaxLabels = v end
-})
-simpleToggle(MainTab, "แสดงชื่อ (Name)", Settings, "ShowName")
-simpleToggle(MainTab, "แสดงระยะห่าง (Distance)", Settings, "ShowDistance")
-simpleToggle(MainTab, "แสดงหลอดเลือด (HP Bar)", Settings, "ShowHealth")
-simpleToggle(MainTab, "สีป้ายชื่อตามสี Chams ของตัวนั้น (ปิด = ขาว)", Settings, "LabelUseChamsColor")
+	local function simpleToggle(tab, title, tbl, key, onChange)
+		return tab:Toggle({
+			Title = title,
+			Value = tbl[key],
+			Callback = function(v)
+				tbl[key] = v
+				if onChange then onChange(v) end
+			end,
+		})
+	end
 
-MainTab:Section({ Title = "Chams (Highlight)" })
-simpleToggle(MainTab, "เปิดใช้งาน Chams", Settings, "ChamsEnabled")
-simpleToggle(MainTab, "ใช้สีรวมทุกตัว (ปิด = ใช้สีรายตัวใน tab สี Chams)", Settings, "UseGlobalChams")
-MainTab:Slider({
-	Title = "จำนวน Highlight สูงสุด",
-	Value = { Min = 5, Max = 31, Default = Settings.MaxHighlights },
-	Step = 1,
-	Callback = function(v) Settings.MaxHighlights = v end
-})
-MainTab:Colorpicker({ Title = "สีรวม - ด้านใน (Fill)", Default = Settings.FillColor, Callback = function(c) Settings.FillColor = c end })
-MainTab:Colorpicker({ Title = "สีรวม - ขอบ (Outline)", Default = Settings.OutlineColor, Callback = function(c) Settings.OutlineColor = c end })
-MainTab:Slider({
-	Title = "ความโปร่งใสด้านใน (0 = ทึบ, 1 = ใส)",
-	Value = { Min = 0, Max = 1, Default = Settings.FillTransparency },
-	Step = 0.05,
-	Callback = function(v) Settings.FillTransparency = v end
-})
-MainTab:Slider({
-	Title = "ความโปร่งใสขอบ (0 = ทึบ, 1 = ใส)",
-	Value = { Min = 0, Max = 1, Default = Settings.OutlineTransparency },
-	Step = 0.05,
-	Callback = function(v) Settings.OutlineTransparency = v end
-})
-MainTab:Button({ Title = "ล้าง ESP ทั้งหมด (Clear All)", Callback = function() clearAllESP() end })
+	local ResetList = {}
+	local function addSlider(tab, title, min, max, step, tbl, key, canReset)
+		local default = tbl[key]
+		local el = tab:Slider({
+			Title = title,
+			Value = { Min = min, Max = max, Default = default },
+			Step = step,
+			Callback = function(v) tbl[key] = v end,
+		})
+		if canReset then
+			ResetList[#ResetList + 1] = { el = el, tbl = tbl, key = key, default = default }
+		end
+		return el
+	end
 
--- Tab: ESP พื้นที่/สิ่งของ
-local AreaTab = Window:Tab({ Title = "ESP พื้นที่/สิ่งของ", Icon = "map-pin" })
-simpleToggle(AreaTab, "เปิด ESP พื้นที่/สิ่งของทั้งหมด", Settings.Categories, "Area")
-simpleToggle(AreaTab, "ESP สิ่งของไม่นับโควตา (ไม่โดนตัดตามจำนวนป้าย/Highlight)", Settings, "ItemsIgnoreLimit")
-itemToggles(AreaTab, AREA_KEYS)
+	local function itemToggle(tab, key)
+		simpleToggle(tab, LabelOf[key], Settings.Items, key, markDirty)
+	end
 
--- Tab: ESP แร่
-local OreTab = Window:Tab({ Title = "ESP แร่", Icon = "gem" })
-simpleToggle(OreTab, "เปิด ESP แร่ทั้งหมด", Settings.Categories, "Ores")
-itemToggles(OreTab, ORE_KEYS)
+	local function itemToggles(tab, keys)
+		for _, key in ipairs(keys) do itemToggle(tab, key) end
+	end
 
--- Tab: ESP สัตว์
-local AnimalTab = Window:Tab({ Title = "ESP สัตว์", Icon = "paw-print" })
-simpleToggle(AnimalTab, "เปิด ESP สัตว์ทั้งหมด (All Animals)", Settings.Categories, "Animals")
-itemToggles(AnimalTab, folderKeys("Animals"))
+	local function folderKeys(cat)
+		local keys = {}
+		for _, def in ipairs(FOLDER_DEFS) do
+			if def.cat == cat then
+				for _, e in ipairs(def.entries) do table.insert(keys, e.item) end
+			end
+		end
+		return keys
+	end
 
--- Tab: ESP ผี
-local GhostTab = Window:Tab({ Title = "ESP ผี", Icon = "ghost" })
-GhostTab:Section({ Title = "บอสผี (Boss)" })
-simpleToggle(GhostTab, "เปิด ESP บอสผีทั้งหมด", Settings.Categories, "Boss")
-itemToggles(GhostTab, { "Krasue", "Preta", "Krahang" })
-GhostTab:Section({ Title = "ผีทั่วไป (Normal)" })
-simpleToggle(GhostTab, "เปิด ESP ผีทั้งหมด (All Ghosts)", Settings.Categories, "Ghosts")
-itemToggles(GhostTab, folderKeys("Ghosts"))
+	local AREA_KEYS, ORE_KEYS = {}, {}
+	for _, d in ipairs(AREA_DEFS) do table.insert(AREA_KEYS, d.item) end
+	for _, d in ipairs(ORE_DEFS) do table.insert(ORE_KEYS, d.item) end
 
--- Tab: ESP สัตว์ร้าย & ผู้เล่น
-local CombatTab = Window:Tab({ Title = "ESP สัตว์ร้าย & ผู้เล่น", Icon = "swords" })
-CombatTab:Section({ Title = "สัตว์ร้าย (Beasts)" })
-simpleToggle(CombatTab, "เปิด ESP สัตว์ร้ายทั้งหมด", Settings.Categories, "Beasts")
-itemToggles(CombatTab, { "Tiger", "Saming" })
-CombatTab:Section({ Title = "NPC" })
-simpleToggle(CombatTab, "เปิด ESP NPC ทั้งหมด", Settings.Categories, "NPC")
-itemToggles(CombatTab, { "Monk" })
-CombatTab:Section({ Title = "ผู้เล่น (Players)" })
-simpleToggle(CombatTab, "ESP ผู้เล่น (Players)", Settings.Categories, "Players")
+	-- Tab: ตั้งค่า ESP
+	local MainTab = Window:Tab({ Title = "ตั้งค่า ESP", Icon = "sliders" })
+	MainTab:Section({ Title = "การแสดงผล & ระยะ" })
+	featureToggle(MainTab, "ESP", "เปิด ESP (Master)")
+	addSlider(MainTab, "ระยะ ESP สูงสุด (0 - 2000)", 0, 2000, 10, Settings, "MaxDistance")
+	addSlider(MainTab, "จำนวนป้าย/ESP สูงสุด (เอาตัวใกล้สุดก่อน)", 10, 200, 5, Settings, "MaxLabels")
+	simpleToggle(MainTab, "โหมดประหยัด (ESP อัปเดตช้าลง เหมาะกับมือถือ)", Settings, "LowPerf")
+	simpleToggle(MainTab, "แสดงชื่อ (Name)", Settings, "ShowName")
+	simpleToggle(MainTab, "แสดงระยะห่าง (Distance)", Settings, "ShowDistance")
+	simpleToggle(MainTab, "แสดงหลอดเลือด (HP Bar)", Settings, "ShowHealth")
+	simpleToggle(MainTab, "สีป้ายชื่อตามสี Chams ของตัวนั้น (ปิด = ขาว)", Settings, "LabelUseChamsColor")
 
--- Tab: สี Chams รายตัว
-local ColorTab = Window:Tab({ Title = "สี Chams รายตัว", Icon = "palette" })
-local COLOR_GROUPS = {
-	{ title = "พื้นที่/สิ่งของ", keys = AREA_KEYS },
-	{ title = "แร่", keys = ORE_KEYS },
-	{ title = "สัตว์", keys = folderKeys("Animals") },
-	{ title = "บอสผี", keys = { "Krasue", "Preta", "Krahang" } },
-	{ title = "ผีทั่วไป", keys = folderKeys("Ghosts") },
-	{ title = "สัตว์ร้าย", keys = { "Tiger", "Saming" } },
-	{ title = "NPC", keys = { "Monk" } },
-	{ title = "ผู้เล่น", keys = { "Players" } },
-}
+	MainTab:Section({ Title = "Chams (Highlight)" })
+	simpleToggle(MainTab, "เปิดใช้งาน Chams", Settings, "ChamsEnabled")
+	simpleToggle(MainTab, "ใช้สีรวมทุกตัว (ปิด = ใช้สีรายตัวใน tab สี Chams)", Settings, "UseGlobalChams")
+	addSlider(MainTab, "จำนวน Highlight สูงสุด", 5, 31, 1, Settings, "MaxHighlights")
+	MainTab:Colorpicker({ Title = "สีรวม - ด้านใน (Fill)", Default = Settings.FillColor, Callback = function(c) Settings.FillColor = c end })
+	MainTab:Colorpicker({ Title = "สีรวม - ขอบ (Outline)", Default = Settings.OutlineColor, Callback = function(c) Settings.OutlineColor = c end })
+	addSlider(MainTab, "ความโปร่งใสด้านใน (0 = ทึบ, 1 = ใส)", 0, 1, 0.05, Settings, "FillTransparency")
+	addSlider(MainTab, "ความโปร่งใสขอบ (0 = ทึบ, 1 = ใส)", 0, 1, 0.05, Settings, "OutlineTransparency")
+	MainTab:Button({ Title = "ล้าง ESP ทั้งหมด (Clear All)", Callback = function() ESP.clearAll() end })
 
--- แผนสำรอง: Colorpicker ครบทุกตัวแบบเดิม (ใช้เมื่อ Dropdown/Set ใช้ไม่ได้ใน WindUI รุ่นนี้)
-local function buildColorPickersFlat()
+	-- Tab: ESP พื้นที่/สิ่งของ
+	local AreaTab = Window:Tab({ Title = "ESP พื้นที่/สิ่งของ", Icon = "map-pin" })
+	simpleToggle(AreaTab, "เปิด ESP พื้นที่/สิ่งของทั้งหมด", Settings.Categories, "Area", markDirty)
+	simpleToggle(AreaTab, "ESP สิ่งของไม่นับโควตา (ไม่โดนตัดตามจำนวนป้าย/Highlight)", Settings, "ItemsIgnoreLimit")
+	itemToggles(AreaTab, AREA_KEYS)
+
+	-- Tab: ESP แร่
+	local OreTab = Window:Tab({ Title = "ESP แร่", Icon = "gem" })
+	simpleToggle(OreTab, "เปิด ESP แร่ทั้งหมด", Settings.Categories, "Ores", markDirty)
+	addSlider(OreTab, "ระยะ ESP แร่ (แยกจากระยะรวม)", 50, 2000, 10, Settings, "OreDistance")
+	itemToggles(OreTab, ORE_KEYS)
+
+	-- Tab: ESP สัตว์
+	local AnimalTab = Window:Tab({ Title = "ESP สัตว์", Icon = "paw-print" })
+	simpleToggle(AnimalTab, "เปิด ESP สัตว์ทั้งหมด (All Animals)", Settings.Categories, "Animals", markDirty)
+	itemToggles(AnimalTab, folderKeys("Animals"))
+
+	-- Tab: ESP ผี
+	local GhostTab = Window:Tab({ Title = "ESP ผี", Icon = "ghost" })
+	GhostTab:Section({ Title = "บอสผี (Boss)" })
+	simpleToggle(GhostTab, "เปิด ESP บอสผีทั้งหมด", Settings.Categories, "Boss", markDirty)
+	itemToggles(GhostTab, { "Krasue", "Preta", "Krahang" })
+	GhostTab:Section({ Title = "ผีทั่วไป (Normal)" })
+	simpleToggle(GhostTab, "เปิด ESP ผีทั้งหมด (All Ghosts)", Settings.Categories, "Ghosts", markDirty)
+	itemToggles(GhostTab, folderKeys("Ghosts"))
+
+	-- Tab: ESP สัตว์ร้าย & ผู้เล่น
+	local CombatTab = Window:Tab({ Title = "ESP สัตว์ร้าย & ผู้เล่น", Icon = "swords" })
+	CombatTab:Section({ Title = "สัตว์ร้าย (Beasts)" })
+	simpleToggle(CombatTab, "เปิด ESP สัตว์ร้ายทั้งหมด", Settings.Categories, "Beasts", markDirty)
+	itemToggles(CombatTab, { "Tiger", "Saming" })
+	CombatTab:Section({ Title = "NPC" })
+	simpleToggle(CombatTab, "เปิด ESP NPC ทั้งหมด", Settings.Categories, "NPC", markDirty)
+	itemToggles(CombatTab, { "Monk" })
+	CombatTab:Section({ Title = "ผู้เล่น (Players)" })
+	simpleToggle(CombatTab, "ESP ผู้เล่น (Players)", Settings.Categories, "Players")
+
+	-- Tab: สี Chams รายตัว
+	local COLOR_GROUPS = {
+		{ title = "พื้นที่/สิ่งของ", keys = AREA_KEYS },
+		{ title = "แร่", keys = ORE_KEYS },
+		{ title = "สัตว์", keys = folderKeys("Animals") },
+		{ title = "บอสผี", keys = { "Krasue", "Preta", "Krahang" } },
+		{ title = "ผีทั่วไป", keys = folderKeys("Ghosts") },
+		{ title = "สัตว์ร้าย", keys = { "Tiger", "Saming" } },
+		{ title = "NPC", keys = { "Monk" } },
+		{ title = "ผู้เล่น", keys = { "Players" } },
+	}
+
+	local colorLabels, colorKeyOf = {}, {}
 	for _, group in ipairs(COLOR_GROUPS) do
-		ColorTab:Section({ Title = group.title })
 		for _, key in ipairs(group.keys) do
-			local c = Settings.ItemColors[key]
-			ColorTab:Colorpicker({
-				Title = LabelOf[key] .. " - ด้านใน",
-				Default = c.Fill,
-				Callback = function(col) c.Fill = col end,
-			})
-			ColorTab:Colorpicker({
-				Title = LabelOf[key] .. " - ขอบ",
-				Default = c.Outline,
-				Callback = function(col) c.Outline = col end,
-			})
+			local lbl = group.title .. " · " .. LabelOf[key]
+			table.insert(colorLabels, lbl)
+			colorKeyOf[lbl] = key
 		end
 	end
-end
 
-local colorLabels, colorKeyOf = {}, {}
-for _, group in ipairs(COLOR_GROUPS) do
-	for _, key in ipairs(group.keys) do
-		local lbl = group.title .. " · " .. LabelOf[key]
-		table.insert(colorLabels, lbl)
-		colorKeyOf[lbl] = key
-	end
-end
-
-local colorSel = colorKeyOf[colorLabels[1]]
-local fillPicker, outlinePicker
-
-local function setPicker(p, col)
-	if not p then return end
-	if not pcall(function() p:Set(col) end) then
-		pcall(function() p:Update(col) end)
-	end
-end
-
-local function refreshColorPickers()
-	local c = Settings.ItemColors[colorSel]
-	if not c then return end
-	setPicker(fillPicker, c.Fill)
-	setPicker(outlinePicker, c.Outline)
-end
-
-local okColor = pcall(function()
-	ColorTab:Section({ Title = "เลือกรายการ แล้วปรับสี" })
-	ColorTab:Dropdown({
-		Title = "รายการ",
-		Values = colorLabels,
-		Value = colorLabels[1],
-		Callback = function(opt)
-			if type(opt) == "table" then opt = opt.Title or opt.Name or opt[1] end
-			local key = colorKeyOf[opt]
-			if key then
-				colorSel = key
-				refreshColorPickers()
+	-- แผนสำรอง: Colorpicker ครบทุกตัว (แท็บใหม่ ไม่ซ้อนกับของเดิม)
+	local function buildColorPickersFlat(tab)
+		for _, group in ipairs(COLOR_GROUPS) do
+			tab:Section({ Title = group.title })
+			for _, key in ipairs(group.keys) do
+				local c = Settings.ItemColors[key]
+				tab:Colorpicker({
+					Title = LabelOf[key] .. " - ด้านใน",
+					Default = c.Fill,
+					Callback = function(col) c.Fill = col end,
+				})
+				tab:Colorpicker({
+					Title = LabelOf[key] .. " - ขอบ",
+					Default = c.Outline,
+					Callback = function(col) c.Outline = col end,
+				})
 			end
-		end,
-	})
-	local first = Settings.ItemColors[colorSel]
-	fillPicker = ColorTab:Colorpicker({
-		Title = "สีด้านใน (Fill)",
-		Default = first.Fill,
-		Callback = function(col)
-			local c = Settings.ItemColors[colorSel]
-			if c then c.Fill = col end
-		end,
-	})
-	outlinePicker = ColorTab:Colorpicker({
-		Title = "สีขอบ (Outline)",
-		Default = first.Outline,
-		Callback = function(col)
-			local c = Settings.ItemColors[colorSel]
-			if c then c.Outline = col end
-		end,
-	})
-	ColorTab:Button({
-		Title = "รีเซ็ตสีของรายการที่เลือก",
-		Callback = function()
-			local c = Settings.ItemColors[colorSel]
-			if c then
-				c.Fill = DefaultColorOf[colorSel]
-				c.Outline = Color3.fromRGB(255, 255, 255)
-				refreshColorPickers()
-			end
-		end,
-	})
-end)
-if not okColor then
-	buildColorPickersFlat()
-end
+		end
+	end
 
--- Tab: Velocity
-local VelocityTab = Window:Tab({ Title = "Velocity", Icon = "zap" })
+	local ColorTab = Window:Tab({ Title = "สี Chams รายตัว", Icon = "palette" })
+	local colorSel = colorKeyOf[colorLabels[1]]
+	local fillPicker, outlinePicker
 
-VelocityTab:Section({ Title = "Walk Speed" })
-featureToggle(VelocityTab, "WalkSpeed", "เปิด Walk Speed")
-VelocityTab:Slider({
-	Title = "Walk Speed (16 - 300)",
-	Value = { Min = 16, Max = 300, Default = Settings.Velocity.WalkSpeed },
-	Step = 1,
-	Callback = function(v) Settings.Velocity.WalkSpeed = v end
-})
+	local function setPicker(p, col)
+		if not p then return end
+		if not pcall(function() p:Set(col) end) then
+			pcall(function() p:Update(col) end)
+		end
+	end
 
-VelocityTab:Section({ Title = "Noclip & No Fall Damage" })
-featureToggle(VelocityTab, "Noclip", "เปิด Noclip")
-featureToggle(VelocityTab, "NoFall", "เปิด No Fall Damage")
-VelocityTab:Toggle({
-	Title = "ดีบัก NoFall (แจ้ง remote ที่ยิงตอน HP ลดหลังตก)",
-	Value = false,
-	Callback = function(v)
+	local function refreshColorPickers()
+		local c = Settings.ItemColors[colorSel]
+		if not c then return end
+		setPicker(fillPicker, c.Fill)
+		setPicker(outlinePicker, c.Outline)
+	end
+
+	local okColor = pcall(function()
+		ColorTab:Section({ Title = "เลือกรายการ แล้วปรับสี" })
+		ColorTab:Dropdown({
+			Title = "รายการ",
+			Values = colorLabels,
+			Value = colorLabels[1],
+			Callback = function(opt)
+				if type(opt) == "table" then opt = opt.Title or opt.Name or opt[1] end
+				local key = colorKeyOf[opt]
+				if key then
+					colorSel = key
+					refreshColorPickers()
+				end
+			end,
+		})
+		local first = Settings.ItemColors[colorSel]
+		fillPicker = ColorTab:Colorpicker({
+			Title = "สีด้านใน (Fill)",
+			Default = first.Fill,
+			Callback = function(col)
+				local c = Settings.ItemColors[colorSel]
+				if c then c.Fill = col end
+			end,
+		})
+		outlinePicker = ColorTab:Colorpicker({
+			Title = "สีขอบ (Outline)",
+			Default = first.Outline,
+			Callback = function(col)
+				local c = Settings.ItemColors[colorSel]
+				if c then c.Outline = col end
+			end,
+		})
+		ColorTab:Button({
+			Title = "รีเซ็ตสีของรายการที่เลือก",
+			Callback = function()
+				local c = Settings.ItemColors[colorSel]
+				if c then
+					c.Fill = DefaultColorOf[colorSel]
+					c.Outline = Color3.fromRGB(255, 255, 255)
+					refreshColorPickers()
+				end
+			end,
+		})
+	end)
+	if not okColor then
+		dbg("ERR", "สร้างหน้าสีแบบ Dropdown ไม่สำเร็จ -> ใช้แบบ Colorpicker ทุกตัวในแท็บใหม่")
+		pcall(function() ColorTab:Destroy() end) -- ถ้า WindUI รุ่นนี้ไม่มี Destroy ก็ปล่อยไว้ (ไม่มีผลเสีย)
+		local FlatTab = Window:Tab({ Title = "สี Chams (รายการ)", Icon = "palette" })
+		buildColorPickersFlat(FlatTab)
+	end
+
+	-- Tab: Velocity
+	local VelocityTab = Window:Tab({ Title = "Velocity", Icon = "zap" })
+
+	VelocityTab:Section({ Title = "Walk Speed" })
+	featureToggle(VelocityTab, "WalkSpeed", "เปิด Walk Speed")
+	addSlider(VelocityTab, "Walk Speed (16 - 300)", 16, 300, 1, Settings.Velocity, "WalkSpeed", true)
+
+	VelocityTab:Section({ Title = "Noclip & No Fall Damage" })
+	featureToggle(VelocityTab, "Noclip", "เปิด Noclip")
+	featureToggle(VelocityTab, "NoFall", "เปิด No Fall Damage")
+
+	local function setNoFallDebug(v)
 		Settings.NoFallDebug = v
-		HookState.logging = v
-		if v and not installRemoteHook() then
-			notify("executor นี้ไม่รองรับ hookmetamethod: ดีบักจะบอกได้แค่ว่า HP ลดหลังตก")
-		end
+		Debug.apply()
 	end
-})
+	local NoFallDebugEl = VelocityTab:Toggle({
+		Title = "ดีบัก NoFall (รายงาน remote/HP ตอนลงพื้นหลังตกแรง)",
+		Value = false,
+		Callback = function(v) setNoFallDebug(v) end,
+	})
 
-pcall(function()
-	VelocityTab:Input({
-		Title = "เพิ่มชื่อ remote/สคริปต์ดาเมจตก (ดูชื่อจากโหมดดีบัก)",
-		Placeholder = "เช่น FallDamage",
-		Callback = function(text)
-			if type(text) ~= "string" then return end
-			local n = normName(text)
-			if #n < 3 then return end
-			NoFallNames[n] = true
-			if Settings.Velocity.NoFallDamage then safeRun("fallscripts", scanFallScripts) end
-			notify("เพิ่มชื่อดาเมจตก: " .. text)
+	pcall(function()
+		VelocityTab:Input({
+			Title = "เพิ่มชื่อ remote/สคริปต์ดาเมจตก (ตรงเป๊ะ, ≥4 ตัวอักษร)",
+			Placeholder = "เช่น FallDamageRemote",
+			Callback = function(text)
+				if type(text) ~= "string" or text == "" then return end
+				local ok, why = addCustomName(text)
+				if ok then
+					if Settings.Velocity.NoFallDamage then startFallWatch() end
+					notify("เพิ่มชื่อดาเมจตก: " .. text)
+				else
+					notify("เพิ่มไม่ได้: " .. tostring(why))
+				end
+			end,
+		})
+	end)
+	pcall(function()
+		VelocityTab:Input({
+			Title = "ลบชื่อ remote ที่เพิ่มเอง",
+			Placeholder = "พิมพ์ชื่อที่ต้องการลบ",
+			Callback = function(text)
+				if type(text) ~= "string" or text == "" then return end
+				if removeCustomName(text) then
+					notify("ลบชื่อแล้ว: " .. text)
+				else
+					notify("ไม่พบชื่อนี้ในรายการที่เพิ่มเอง")
+				end
+			end,
+		})
+	end)
+	VelocityTab:Button({
+		Title = "แสดงชื่อที่เพิ่มเองทั้งหมด",
+		Callback = function()
+			local text = #CustomNames > 0 and table.concat(CustomNames, ", ") or "(ยังไม่มี)"
+			dbg("SYS", "ชื่อดาเมจตกที่เพิ่มเอง: " .. text)
+			notify("ชื่อที่เพิ่มเอง: " .. string.sub(text, 1, 180))
 		end,
 	})
-end)
+	VelocityTab:Button({
+		Title = "ล้างชื่อที่เพิ่มเองทั้งหมด",
+		Callback = function()
+			clearCustomNames()
+			notify("ล้างรายการชื่อที่เพิ่มเองแล้ว")
+		end,
+	})
 
-VelocityTab:Section({ Title = IS_MOBILE and "Fly (มือถือ: ปุ่ม UP/DOWN กลางขวาจอ)" or "Fly (Space = ขึ้น, LeftCtrl = ลง)" })
-featureToggle(VelocityTab, "Fly", "เปิด Fly")
-VelocityTab:Slider({
-	Title = "Fly Speed (0 - 300)",
-	Value = { Min = 0, Max = 300, Default = Settings.Velocity.FlySpeed },
-	Step = 1,
-	Callback = function(v) Settings.Velocity.FlySpeed = v end
-})
+	VelocityTab:Section({ Title = "Fly (ปุ่มปรับได้ใน tab ระบบ | ปุ่มบนจอเปิด/ปิดได้ด้านล่าง)" })
+	featureToggle(VelocityTab, "Fly", "เปิด Fly")
+	addSlider(VelocityTab, "Fly Speed (0 - 300)", 0, 300, 1, Settings.Velocity, "FlySpeed", true)
+	simpleToggle(VelocityTab, "แสดงปุ่ม UP/DOWN บนหน้าจอ (มือถือ/จอสัมผัส)", Settings, "ShowFlyButtons", function()
+		setFlyButtons(Settings.Velocity.FlyEnabled)
+	end)
 
-VelocityTab:Section({ Title = "Jump Boost & Infinity Jump" })
-featureToggle(VelocityTab, "JumpBoost", "เปิด Jump Boost")
-VelocityTab:Slider({
-	Title = "Jump Boost (0 - 300)",
-	Value = { Min = 0, Max = 300, Default = Settings.Velocity.JumpBoost },
-	Step = 1,
-	Callback = function(v) Settings.Velocity.JumpBoost = v end
-})
-featureToggle(VelocityTab, "InfJump", "เปิด Infinity Jump")
-VelocityTab:Slider({
-	Title = "Infinity Jump Power (0 - 300)",
-	Value = { Min = 0, Max = 300, Default = Settings.Velocity.InfJumpPower },
-	Step = 1,
-	Callback = function(v) Settings.Velocity.InfJumpPower = v end
-})
+	VelocityTab:Section({ Title = "Jump Boost & Infinity Jump" })
+	featureToggle(VelocityTab, "JumpBoost", "เปิด Jump Boost")
+	addSlider(VelocityTab, "Jump Boost (0 - 300)", 0, 300, 1, Settings.Velocity, "JumpBoost", true)
+	featureToggle(VelocityTab, "InfJump", "เปิด Infinity Jump")
+	addSlider(VelocityTab, "Infinity Jump Power (0 - 300)", 0, 300, 1, Settings.Velocity, "InfJumpPower", true)
 
-VelocityTab:Button({
-	Title = "รีเซ็ตค่าการเคลื่อนที่ทั้งหมด",
-	Callback = function()
-		for _, id in ipairs({ "WalkSpeed", "Noclip", "NoFall", "Fly", "JumpBoost", "InfJump" }) do
-			setFeature(id, false) -- sync สวิตช์ใน UI ด้วย
-		end
-		clearNoclipParts()
-		cleanupFly()
+	VelocityTab:Button({
+		Title = "รีเซ็ตค่าการเคลื่อนที่ทั้งหมด (สวิตช์ + สไลเดอร์ + ดีบัก NoFall)",
+		Callback = function()
+			for _, id in ipairs({ "WalkSpeed", "Noclip", "NoFall", "Fly", "JumpBoost", "InfJump" }) do
+				setFeature(id, false)
+			end
+			for _, r in ipairs(ResetList) do
+				r.tbl[r.key] = r.default
+				pcall(function() r.el:Set(r.default) end)
+			end
+			setNoFallDebug(false)
+			pcall(function() NoFallDebugEl:Set(false) end)
+			clearNoclipParts()
+			cleanupFly()
+			notify("รีเซ็ตค่าการเคลื่อนที่แล้ว")
+		end,
+	})
+
+	-- Tab: Misc
+	local MiscTab = Window:Tab({ Title = "Misc", Icon = "sun" })
+	featureToggle(MiscTab, "Fullbright", "Fullbright")
+	featureToggle(MiscTab, "NoFog", "No Fog")
+	featureToggle(MiscTab, "AntiAFK", "Anti-AFK (กันหลุดเมื่อไม่ขยับ ~20 นาที)")
+	MiscTab:Button({
+		Title = "ดีบักแสง 8 วินาที (ดูว่าเกมแก้อะไร + คัดลอกผล)",
+		Callback = function() Light.watch(8) end,
+	})
+
+	-- Tab: All DeBug
+	local DebugTab = Window:Tab({ Title = "All DeBug", Icon = "bug" })
+	DebugTab:Section({ Title = "Dashboard (เปิดแล้วจะบันทึก/แสดงทุกอย่าง)" })
+
+	local dbgEls = {}
+	local function syncDebug()
+		Debug.apply()
 	end
-})
 
--- Tab: Misc
-local MiscTab = Window:Tab({ Title = "Misc", Icon = "sun" })
-featureToggle(MiscTab, "Fullbright", "Fullbright")
-featureToggle(MiscTab, "NoFog", "No Fog")
-MiscTab:Button({
-	Title = "ดีบักแสง 8 วินาที (ดูว่าเกมแก้อะไร + คัดลอกผล)",
-	Callback = function() lightWatch(8) end,
-})
+	local masterEl = DebugTab:Toggle({
+		Title = "เปิด All DeBug (เปิดหน้าต่าง + จับทุกแหล่งข้อมูล)",
+		Value = false,
+		Callback = function(v)
+			Debug.capture.out, Debug.capture.inc, Debug.capture.con = v, v, v
+			syncDebug()
+			DebugUI.setVisible(v)
+			for _, el in pairs(dbgEls) do
+				pcall(function() el:Set(v) end)
+			end
+			dbg("SYS", "All DeBug " .. (v and "เปิด" or "ปิด"))
+		end,
+	})
 
--- Tab: ระบบ
-local SysTab = Window:Tab({ Title = "ระบบ", Icon = "settings" })
-if HAS_KEYBOARD then
-	SysTab:Section({ Title = "ปุ่มลัด" })
-	pcall(function()
-		SysTab:Keybind({
-			Title = "ปุ่มเปิด/ปิดเมนู",
-			Value = "LeftControl",
-			Callback = function(v)
-				local kc = keyFromName(v)
-				-- ทำงานเฉพาะตอน "เปลี่ยนปุ่ม" จริง (กัน WindUI เรียก callback ตอนกดปุ่มเดิม)
-				if kc and kc ~= MenuKey then
-					MenuKey = kc
-					pcall(function() Window:SetToggleKey(kc) end)
-				end
-			end,
-		})
-	end)
-	pcall(function()
-		SysTab:Keybind({
-			Title = "ปุ่ม Unload (ปิดสคริปต์ทั้งหมด)",
-			Value = "End",
-			Callback = function(v)
-				local kc = keyFromName(v)
-				if kc and kc ~= UnloadKey then
-					UnloadKey = kc
-					IgnoreKey, IgnoreKeyUntil = kc, os.clock() + 0.3
-				end
-			end,
-		})
-	end)
+	DebugTab:Section({ Title = "แหล่งข้อมูล (เปิด/ปิดแยกได้)" })
+	dbgEls.out = DebugTab:Toggle({
+		Title = "remote ขาออก (FireServer / InvokeServer ที่เกมยิงหา server + args)",
+		Value = false,
+		Callback = function(v)
+			Debug.capture.out = v
+			syncDebug()
+		end,
+	})
+	dbgEls.inc = DebugTab:Toggle({
+		Title = "remote ขาเข้า (OnClientEvent ใน ReplicatedStorage)",
+		Value = false,
+		Callback = function(v)
+			Debug.capture.inc = v
+			syncDebug()
+		end,
+	})
+	dbgEls.con = DebugTab:Toggle({
+		Title = "console ของเกม (print / warn / error)",
+		Value = false,
+		Callback = function(v)
+			Debug.capture.con = v
+			syncDebug()
+		end,
+	})
+	DebugTab:Toggle({
+		Title = "รวมบรรทัด remote ที่ยิงถี่ (ซ่อนซ้ำใน 0.25 วิ แต่ยังนับ)",
+		Value = Debug.coalesce,
+		Callback = function(v) Debug.coalesce = v end,
+	})
+
+	DebugTab:Section({ Title = "เครื่องมือ" })
+	DebugTab:Button({
+		Title = "เปิด/ปิดหน้าต่าง Dashboard",
+		Callback = function() DebugUI.setVisible(not DebugUI.visible) end,
+	})
+	DebugTab:Button({
+		Title = "Copy All (คัดลอก log ทั้งหมด + สถิติ + การตั้งค่า)",
+		Callback = function() DebugUI.copyAll() end,
+	})
+	DebugTab:Button({
+		Title = "ล้าง Log",
+		Callback = function() DebugUI.clear() end,
+	})
+
+	-- Tab: ระบบ
+	local SysTab = Window:Tab({ Title = "ระบบ", Icon = "settings" })
+	SysTab:Section({ Title = "ปุ่มลัด (ปุ่มห้ามซ้ำกัน)" })
+
+	local function onKeyPicked(which, v, el)
+		local kc = keyFromName(v)
+		if not kc or kc == Keys[which] then return end
+		local other = keyConflict(which, kc)
+		if other then
+			notify("ปุ่ม " .. kc.Name .. " ซ้ำกับ \"" .. KeyLabels[other] .. "\" -> ไม่เปลี่ยน")
+			if el then pcall(function() el:Set(Keys[which].Name) end) end
+			return
+		end
+		Keys[which] = kc
+		if which == "Menu" then
+			pcall(function() Window:SetToggleKey(kc) end)
+		elseif which == "Unload" then
+			IgnoreKey, IgnoreKeyUntil = kc, os.clock() + 0.3
+		end
+		dbg("SYS", "เปลี่ยนปุ่ม " .. KeyLabels[which] .. " -> " .. kc.Name)
+	end
+
+	local function addKeybind(which, title)
+		local el
+		pcall(function()
+			el = SysTab:Keybind({
+				Title = title,
+				Value = Keys[which].Name,
+				Callback = function(v) onKeyPicked(which, v, el) end,
+			})
+		end)
+	end
+	addKeybind("Menu", "ปุ่มเปิด/ปิดเมนู")
+	addKeybind("Unload", "ปุ่ม Unload (ปิดสคริปต์ทั้งหมด)")
+	addKeybind("FlyUp", "ปุ่ม Fly ขึ้น")
+	addKeybind("FlyDown", "ปุ่ม Fly ลง")
+
+	SysTab:Section({ Title = "ระบบ" })
+	SysTab:Button({
+		Title = "ปิดสคริปต์ทั้งหมด (Unload)",
+		Callback = function() Unload() end,
+	})
 end
-SysTab:Section({ Title = "ระบบ" })
-SysTab:Button({
-	Title = "ปิดสคริปต์ทั้งหมด (Unload)",
-	Callback = function() Unload() end
-})
 
-notify(PLATFORM .. " | " .. EXECUTOR .. " | โหลดสำเร็จ")
+notify(PLATFORM .. " | " .. EXECUTOR .. " | v3 โหลดสำเร็จ")
