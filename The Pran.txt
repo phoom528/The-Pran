@@ -382,6 +382,8 @@ local Settings = {
 		AimPart = "Head",
 		InstantReload = false,
 		MobileHold = false,
+		AutoReload = false,
+		AutoReloadDelay = 0.6,
 	},
 	ShowMobileButtons = IS_MOBILE,
 
@@ -404,6 +406,7 @@ local Settings = {
 		Enabled = false,
 		Range = 15,
 		Delay = 0.2,
+		Burst = 1,
 	},
 
 	Hitbox = {
@@ -1695,36 +1698,48 @@ local function killAuraStep()
 	end
 end
 
+local OreCache = { t = -10, list = {} }
 local function oreAuraStep()
 	local O = Settings.OreAura
 	if not O.Enabled then return end
 	local now = os.clock()
-	if now - LastOreTick < math.max(0.01, O.Delay) then return end
+	if now - LastOreTick < math.max(0, O.Delay) then return end
 	local char = LocalPlayer.Character
 	local _, root = getCharHumanoid()
 	if not char or not root then return end
 
-	local mf = Workspace:FindFirstChild("Map_Forest")
-	local oreFolders = {}
-	local rd = mf and mf:FindFirstChild("RocksDesign")
-	if rd then
-		if rd:FindFirstChild("Clusters") then oreFolders[#oreFolders + 1] = rd.Clusters end
-		if rd:FindFirstChild("Boulders") then oreFolders[#oreFolders + 1] = rd.Boulders end
+	-- แคชรายชื่อแร่ (สแกนโฟลเดอร์ใหม่ทุก 1 วิ แทนการสแกนทุกเฟรม ลดการหน่วงมาก)
+	if now - OreCache.t > 1 then
+		OreCache.t = now
+		local list = {}
+		local mf = Workspace:FindFirstChild("Map_Forest")
+		local oreFolders = {}
+		local rd = mf and mf:FindFirstChild("RocksDesign")
+		if rd then
+			if rd:FindFirstChild("Clusters") then oreFolders[#oreFolders + 1] = rd.Clusters end
+			if rd:FindFirstChild("Boulders") then oreFolders[#oreFolders + 1] = rd.Boulders end
+		end
+		local jd = mf and mf:FindFirstChild("JungleDensify")
+		if jd and jd:FindFirstChild("MossyBoulders") then oreFolders[#oreFolders + 1] = jd.MossyBoulders end
+		for _, folder in ipairs(oreFolders) do
+			for _, ore in ipairs(folder:GetChildren()) do
+				local part = ore:IsA("BasePart") and ore or (ore.PrimaryPart or ore:FindFirstChildWhichIsA("BasePart", true))
+				if part then
+					list[#list + 1] = { ore = ore, part = part, prompt = ore:FindFirstChildWhichIsA("ProximityPrompt", true) }
+				end
+			end
+		end
+		OreCache.list = list
 	end
-	local jd = mf and mf:FindFirstChild("JungleDensify")
-	if jd and jd:FindFirstChild("MossyBoulders") then oreFolders[#oreFolders + 1] = jd.MossyBoulders end
-	if #oreFolders == 0 then return end
 
 	local hitModels, hitParts, prompts = {}, {}, {}
-	for _, folder in ipairs(oreFolders) do
-		for _, ore in ipairs(folder:GetChildren()) do
-			local part = ore:IsA("BasePart") and ore or (ore.PrimaryPart or ore:FindFirstChildWhichIsA("BasePart", true))
-			if part and part.Transparency < 0.99 and (part.Position - root.Position).Magnitude <= O.Range then
-				hitModels[#hitModels + 1] = ore
-				hitParts[#hitParts + 1] = part
-				local pr = ore:FindFirstChildWhichIsA("ProximityPrompt", true)
-				if pr and pr.Enabled then prompts[#prompts + 1] = pr end
-			end
+	local rootPos = root.Position
+	for _, e in ipairs(OreCache.list) do
+		local part = e.part
+		if part.Parent and e.ore.Parent and part.Transparency < 0.99 and (part.Position - rootPos).Magnitude <= O.Range then
+			hitModels[#hitModels + 1] = e.ore
+			hitParts[#hitParts + 1] = part
+			if e.prompt and e.prompt.Parent and e.prompt.Enabled then prompts[#prompts + 1] = e.prompt end
 		end
 	end
 	if #hitModels == 0 then return end
@@ -1754,9 +1769,11 @@ local function oreAuraStep()
 	local swing = remotes and remotes:FindFirstChild("SwordSwing")
 	local hit = remotes and remotes:FindFirstChild("SwordHit")
 	if swing and hit then
-		AuraCombo = (AuraCombo % 3) + 1
-		pcall(function() swing:FireServer(AuraCombo) end)
-		pcall(function() hit:FireServer(AuraCombo, hitModels) end)
+		for _ = 1, math.clamp(math.floor(O.Burst or 1), 1, 5) do
+			AuraCombo = (AuraCombo % 3) + 1
+			pcall(function() swing:FireServer(AuraCombo) end)
+			pcall(function() hit:FireServer(AuraCombo, hitModels) end)
+		end
 	end
 end
 
@@ -2132,6 +2149,24 @@ local function fireReload()
 	if reload then pcall(function() reload:FireServer(tool, 1) end) end
 end
 
+-- Auto Reload: ยิงรีโหลดซ้ำตามช่วงเวลาที่ตั้ง ขณะถืออาวุธ (ข้ามมีด/ขวาน/ดาบ)
+local LastReloadTick = 0
+local function autoReloadStep()
+	local A = Settings.Aimbot
+	if not A.AutoReload then return end
+	local now = os.clock()
+	if now - LastReloadTick < math.max(0.1, A.AutoReloadDelay) then return end
+	local char = LocalPlayer.Character
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	if not tool then return end
+	local n = string.lower(tool.Name)
+	for _, w in ipairs({ "sword", "knife", "axe", "pick", "spear", "machete" }) do
+		if string.find(n, w, 1, true) then return end
+	end
+	LastReloadTick = now
+	fireReload()
+end
+
 -- ปุ่มลอยบนมือถือ (AIM แบบกดค้าง / RELOAD)
 do
 	local function isTap(i)
@@ -2192,7 +2227,7 @@ bind(RunService.RenderStepped, function(dt)
 	Perf.fps = Perf.fps * 0.9 + (1 / math.max(dt, 1e-3)) * 0.1
 	safeRun("velocity", velocityStep); safeRun("aimbot", Aimbot.step, dt)
 	safeRun("tracers", ESP.updateTracers)
-	safeRun("killaura", killAuraStep); safeRun("oreaura", oreAuraStep); safeRun("autoheal", autoHealStep)
+	safeRun("killaura", killAuraStep); safeRun("oreaura", oreAuraStep); safeRun("autoheal", autoHealStep); safeRun("autoreload", autoReloadStep)
 	local hs = env.phm_Hook or HookState; if (hs.qn or 0) > 0 then safeRun("remotes", flushRemoteQueue) end
 	espAccum = espAccum + dt; if espAccum >= ESP_INTERVAL then espAccum = 0; safeRun("esp", ESP.tick) end
 	hitboxAccum = hitboxAccum + dt; if hitboxAccum >= 0.2 then hitboxAccum = 0; safeRun("hitbox", hitboxStep) end
@@ -2376,6 +2411,8 @@ do
 	addSlider(AimTab, "ระยะล็อกสูงสุด (studs)", 50, 1200, 25, Settings.Aimbot, "MaxDistance")
 	simpleToggle(AimTab, "แสดงวง FOV บนหน้าจอ", Settings.Aimbot, "ShowFOV")
 	featureToggle(AimTab, "InstantReload", "Instant Reload (กด R รีโหลดปืนทันที)")
+	simpleToggle(AimTab, "Auto Reload (รีโหลดซ้ำอัตโนมัติขณะถืออาวุธ)", Settings.Aimbot, "AutoReload")
+	addSlider(AimTab, "ความถี่ Auto Reload (วินาที)", 0.1, 3, 0.1, Settings.Aimbot, "AutoReloadDelay")
 
 	-- 7. Farm (Kill Aura & Hitbox)
 	local FarmTab = Window:Tab({ Title = "Farm", Icon = "swords" })
@@ -2393,7 +2430,8 @@ do
 	FarmTab:Section({ Title = "Farm แร่เหล็ก (Ore Aura)" })
 	featureToggle(FarmTab, "OreAura", "เปิด Farm แร่เหล็ก")
 	addSlider(FarmTab, "ระยะ Farm แร่ (studs)", 5, 150, 1, Settings.OreAura, "Range")
-	addSlider(FarmTab, "ความเร็วขุดแร่ (วินาที)", 0.01, 1, 0.01, Settings.OreAura, "Delay")
+	addSlider(FarmTab, "ความเร็วขุดแร่ (วินาที, 0 = เร็วสุดทุกเฟรม)", 0, 1, 0.01, Settings.OreAura, "Delay")
+	addSlider(FarmTab, "ตีต่อรอบ (Burst 1-5)", 1, 5, 1, Settings.OreAura, "Burst")
 	FarmTab:Section({ Title = "Hitbox Expander (ขยายเป้า)" })
 	featureToggle(FarmTab, "Hitbox", "เปิดขยาย Hitbox")
 	addSlider(FarmTab, "ขนาด Hitbox", 2, 30, 1, Settings.Hitbox, "Size")
