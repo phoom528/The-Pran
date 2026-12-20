@@ -278,6 +278,7 @@ local AREA_DEFS = {
 	{ item = "SafeTree",   path = { "AcaciaTree_Old Main Tree" }, name = "ห้างปลอดภัย (Safe Tree)", color = Color3.fromRGB(80, 255, 140) },
 	{ item = "Ladder",     path = { "UpTree", "TP_Ladder" },      name = "บันไดขึ้นห้าง (Ladder)",   color = Color3.fromRGB(120, 220, 255) },
 	{ item = "DigSite",    path = { "DigSite" },                  name = "สมบัติ (DigSite)",          color = Color3.fromRGB(255, 210, 60), multi = true },
+	{ item = "BossSpawn",  path = { "TakhianSite", "SpiritHouse_A" }, name = "ที่เสกบอส (Spirit House)", color = Color3.fromRGB(255, 70, 200) },
 }
 
 local ORE_DEFS = {
