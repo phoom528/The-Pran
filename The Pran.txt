@@ -340,6 +340,7 @@ end
 for _, d in pairs(DYN_DEFS) do reg(d.item, d.label, d.color) end
 reg("Players", "ผู้เล่น (Players)", Color3.fromRGB(0, 170, 255))
 reg("BossGeneric", "Boss ทั่วไป", Color3.fromRGB(255, 65, 100))
+reg("Bandit", "โจร (Bandit)", Color3.fromRGB(255, 120, 40))
 
 -- ==================== SETTINGS ====================
 local Settings = {
@@ -384,6 +385,7 @@ local Settings = {
 		MobileHold = false,
 		AutoReload = false,
 		AutoReloadDelay = 0.6,
+		Lead = 0,
 	},
 	ShowMobileButtons = IS_MOBILE,
 
@@ -393,6 +395,7 @@ local Settings = {
 		Ghosts = true,
 		Players = false,
 		Animals = false,
+		Bandits = false,
 	},
 
 	KillAura = {
@@ -421,7 +424,7 @@ local Settings = {
 
 	Categories = {
 		Area = false, Animals = false, Ghosts = false, Boss = false,
-		Players = false, NPC = false, Ores = false,
+		Players = false, NPC = false, Ores = false, Bandits = false,
 	},
 	Items = {},
 }
@@ -1225,6 +1228,32 @@ do
 		return entry
 	end
 
+	-- โจร: workspace.Bandits (รองรับทั้งโมเดลตรงใน Folder และโมเดลซ้อนในกลุ่ม/แคมป์)
+	local BanditCache = { t = -10, list = {} }
+	local function collectBandits()
+		local now = os.clock()
+		if now - BanditCache.t < 0.5 then return BanditCache.list end
+		BanditCache.t = now
+		local out = {}
+		local folder = Workspace:FindFirstChild("Bandits")
+		if folder then
+			for _, child in ipairs(folder:GetChildren()) do
+				if child:IsA("Model") and child:FindFirstChildOfClass("Humanoid") then
+					out[#out + 1] = child
+				else
+					local okd, desc = pcall(function() return child:GetDescendants() end)
+					if okd then
+						for _, d in ipairs(desc) do
+							if d:IsA("Model") and d:FindFirstChildOfClass("Humanoid") then out[#out + 1] = d end
+						end
+					end
+				end
+			end
+		end
+		BanditCache.list = out
+		return out
+	end
+
 	local function buildStatic()
 		local list, seen = {}, {}
 		local function add(obj, label, ckey, hasHealth, ore)
@@ -1296,6 +1325,9 @@ do
 				end
 			end
 		end
+		if Settings.Categories.Bandits or Settings.Items.Bandit then
+			for _, m in ipairs(collectBandits()) do add(m, LabelOf.Bandit, "Bandit", true, false) end
+		end
 		ESP.static = list; ESP.staticAt = os.clock(); ESP.staticDirty = false
 	end
 
@@ -1325,11 +1357,14 @@ do
 			if not model or seen[model] then return end
 			seen[model] = true; out[#out + 1] = { model = model, group = grp }
 		end
-		if groupMode == "Animals" or groupMode == "Both" then
+		if groupMode == "Bandits" or groupMode == "All" then
+			for _, m in ipairs(collectBandits()) do pushModel(m, "Bandits") end
+		end
+		if groupMode == "Animals" or groupMode == "Both" or groupMode == "All" then
 			local animals = findPath(Workspace, { "Animals" })
 			if animals then for _, c in ipairs(animals:GetChildren()) do pushModel(c, "Animals") end end
 		end
-		if groupMode == "Ghosts" or groupMode == "Both" then
+		if groupMode == "Ghosts" or groupMode == "Both" or groupMode == "All" then
 			local bFolder = BossFolder or findPath(Workspace, { "Ghosts", "Boss" })
 			if bFolder then for _, c in ipairs(bFolder:GetChildren()) do pushModel(c, "Ghosts") end end
 			local gNorm = findPath(Workspace, { "Ghosts", "Normal" })
@@ -1355,6 +1390,7 @@ do
 
 	local function getTracerGroup(ckey)
 		if ckey == "Players" then return "Players" end
+		if ckey == "Bandit" then return "Bandits" end
 		for _, def in ipairs(FOLDER_DEFS) do
 			if def.cat == "Animals" then
 				for _, e in ipairs(def.entries) do if e.item == ckey then return "Animals" end end
@@ -1621,7 +1657,12 @@ do
 			end
 		end
 		if not bestPart then return end
-		local targetCF = CFrame.lookAt(cam.CFrame.Position, bestPart.Position)
+		local aimPos = bestPart.Position
+	if (A.Lead or 0) > 0 then
+		local okV, vel = pcall(function() return bestPart.AssemblyLinearVelocity end)
+		if okV and vel then aimPos = aimPos + vel * math.clamp(A.Lead, 0, 1) end
+	end
+	local targetCF = CFrame.lookAt(cam.CFrame.Position, aimPos)
 		local alpha = A.Smooth >= 10 and 1 or math.clamp(1 - math.exp(-A.Smooth * dt * 3), 0.04, 1)
 		cam.CFrame = cam.CFrame:Lerp(targetCF, alpha)
 	end
@@ -2325,6 +2366,7 @@ do
 	simpleToggle(MainTab, "แสดงเส้น: ผี & Boss", Settings.Tracer, "Ghosts")
 	simpleToggle(MainTab, "แสดงเส้น: ผู้เล่น (Players)", Settings.Tracer, "Players")
 	simpleToggle(MainTab, "แสดงเส้น: สัตว์ (Animals)", Settings.Tracer, "Animals")
+	simpleToggle(MainTab, "แสดงเส้น: โจร (Bandits)", Settings.Tracer, "Bandits")
 
 	-- 2. ESP พื้นที่/สิ่งของ
 	local AreaTab = Window:Tab({ Title = "ESP พื้นที่/สิ่งของ", Icon = "map-pin" })
@@ -2361,6 +2403,12 @@ do
 	simpleToggle(GhostTab, "ESP ผู้เล่น (Players)", Settings.Categories, "Players")
 	addItemColorpickers(GhostTab, BOSS_KEYS, "ปรับสี Boss")
 
+	-- 5.5 ESP โจร (workspace.Bandits)
+	local BanditTab = Window:Tab({ Title = "ESP โจร", Icon = "skull" })
+	simpleToggle(BanditTab, "เปิด ESP โจรทั้งหมด", Settings.Categories, "Bandits", markDirty)
+	itemToggle(BanditTab, "Bandit")
+	addItemColorpickers(BanditTab, { "Bandit" })
+
 	-- 6. Aimbot
 	local AimTab = Window:Tab({ Title = "Aimbot", Icon = "crosshair" })
 	featureToggle(AimTab, "Aimbot", "เปิด Aimbot")
@@ -2388,12 +2436,20 @@ do
 			Callback = function(opt) if type(opt) == "table" then opt = opt.Title or opt.Name or opt[1] end; local k = lockMap[opt]; if k then Settings.Aimbot.LockKey = k; saveConfig() end end,
 		})
 	end)
-	local groupLabels = { "สัตว์ทั้งหมด", "ผีทั้งหมด", "ทั้งสัตว์และผี" }
-	local groupMap = { ["สัตว์ทั้งหมด"] = "Animals", ["ผีทั้งหมด"] = "Ghosts", ["ทั้งสัตว์และผี"] = "Both" }
+	local groupLabels = { "สัตว์ทั้งหมด", "ผีทั้งหมด", "ทั้งสัตว์และผี", "โจรทั้งหมด", "ทั้งหมด (สัตว์+ผี+โจร)" }
+	local groupMap = {
+		["สัตว์ทั้งหมด"] = "Animals", ["ผีทั้งหมด"] = "Ghosts", ["ทั้งสัตว์และผี"] = "Both",
+		["โจรทั้งหมด"] = "Bandits", ["ทั้งหมด (สัตว์+ผี+โจร)"] = "All",
+	}
+	local function groupLabelOf(g)
+		if g == "Animals" then return groupLabels[1] elseif g == "Ghosts" then return groupLabels[2]
+		elseif g == "Bandits" then return groupLabels[4] elseif g == "All" then return groupLabels[5] end
+		return groupLabels[3]
+	end
 	pcall(function()
 		AimTab:Dropdown({
 			Title = "เป้าหมายที่ล็อก (3 โหมด)", Values = groupLabels,
-			Value = Settings.Aimbot.TargetGroup == "Animals" and groupLabels[1] or (Settings.Aimbot.TargetGroup == "Ghosts" and groupLabels[2] or groupLabels[3]),
+			Value = groupLabelOf(Settings.Aimbot.TargetGroup),
 			Callback = function(opt) if type(opt) == "table" then opt = opt.Title or opt.Name or opt[1] end; local g = groupMap[opt]; if g then Settings.Aimbot.TargetGroup = g; saveConfig() end end,
 		})
 	end)
@@ -2407,7 +2463,8 @@ do
 		})
 	end)
 	addSlider(AimTab, "FOV (1 - 300)", 1, 300, 1, Settings.Aimbot, "FOV", true)
-	addSlider(AimTab, "Smooth (1 - 10)", 1, 10, 1, Settings.Aimbot, "Smooth", true)
+	addSlider(AimTab, "Smooth (1 - 10)  *10 = ล็อกทันที แม่นสุด", 1, 10, 1, Settings.Aimbot, "Smooth", true)
+	addSlider(AimTab, "เล็งนำเป้าที่เคลื่อนที่ (วินาที, 0 = ปิด)", 0, 0.5, 0.01, Settings.Aimbot, "Lead", true)
 	addSlider(AimTab, "ระยะล็อกสูงสุด (studs)", 50, 1200, 25, Settings.Aimbot, "MaxDistance")
 	simpleToggle(AimTab, "แสดงวง FOV บนหน้าจอ", Settings.Aimbot, "ShowFOV")
 	featureToggle(AimTab, "InstantReload", "Instant Reload (กด R รีโหลดปืนทันที)")
@@ -2423,7 +2480,7 @@ do
 	pcall(function()
 		FarmTab:Dropdown({
 			Title = "เป้าหมาย Kill Aura", Values = groupLabels,
-			Value = Settings.KillAura.TargetGroup == "Animals" and groupLabels[1] or (Settings.KillAura.TargetGroup == "Ghosts" and groupLabels[2] or groupLabels[3]),
+			Value = groupLabelOf(Settings.KillAura.TargetGroup),
 			Callback = function(opt) if type(opt) == "table" then opt = opt.Title or opt.Name or opt[1] end; local g = groupMap[opt]; if g then Settings.KillAura.TargetGroup = g; saveConfig() end end,
 		})
 	end)
@@ -2439,7 +2496,7 @@ do
 	pcall(function()
 		FarmTab:Dropdown({
 			Title = "เป้าหมาย Hitbox", Values = groupLabels,
-			Value = Settings.Hitbox.TargetGroup == "Animals" and groupLabels[1] or (Settings.Hitbox.TargetGroup == "Ghosts" and groupLabels[2] or groupLabels[3]),
+			Value = groupLabelOf(Settings.Hitbox.TargetGroup),
 			Callback = function(opt) if type(opt) == "table" then opt = opt.Title or opt.Name or opt[1] end; local g = groupMap[opt]; if g then Settings.Hitbox.TargetGroup = g; saveConfig() end end,
 		})
 	end)
