@@ -296,14 +296,17 @@ local BOSS_DEFS = {
 	{ item = "Saming",  kw = "saming",  label = "เสือสมิง (Saming)", color = Color3.fromRGB(255, 50, 50) },
 }
 
-BOSS_DEFS[#BOSS_DEFS + 1] = { item = "Pop", kw = "wanderingnadia", label = "ผีปอป (Phi Pop)", color = Color3.fromRGB(170, 255, 60) }
+BOSS_DEFS[#BOSS_DEFS + 1] = { item = "Pop", kw = "pop_goon", label = "ผียายสปีด (Pop_Goon)", color = Color3.fromRGB(170, 255, 60) }
 
-local function nadiaModels()
-	local n = Workspace:FindFirstChild("WanderingNadia")
-	if not n then return {} end
-	if not n:IsA("Folder") then return { n } end
+local function popModels()
+	local ghosts = Workspace:FindFirstChild("Ghosts")
+	local normal = ghosts and ghosts:FindFirstChild("Normal")
 	local out = {}
-	for _, c in ipairs(n:GetChildren()) do if c:IsA("Model") then out[#out + 1] = c end end
+	if normal then
+		for _, c in ipairs(normal:GetChildren()) do
+			if c.Name == "Pop_Goon" then out[#out + 1] = c end
+		end
+	end
 	return out
 end
 
@@ -1308,7 +1311,7 @@ do
 		end
 
 		if Settings.Categories.Boss or Settings.Items.Pop then
-			for _, m in ipairs(nadiaModels()) do add(m, LabelOf.Pop, "Pop", true, false) end
+			for _, m in ipairs(popModels()) do add(m, LabelOf.Pop, "Pop", true, false) end
 		end
 
 		local beasts = Workspace:FindFirstChild("Beasts")
@@ -1396,7 +1399,7 @@ do
 			if gNorm then for _, c in ipairs(gNorm:GetChildren()) do pushModel(c, "Ghosts") end end
 			local preta = Workspace:FindFirstChild("Preta")
 			if preta then pushModel(preta, "Ghosts") end
-			for _, m in ipairs(nadiaModels()) do pushModel(m, "Ghosts") end
+			for _, m in ipairs(popModels()) do pushModel(m, "Ghosts") end
 			local beasts = Workspace:FindFirstChild("Beasts")
 			if beasts then
 				local tiger = beasts:FindFirstChild("Tiger"); if tiger then pushModel(tiger, "Ghosts") end
@@ -2442,7 +2445,7 @@ do
 		consider(Workspace:FindFirstChild("Preta"), matchDef("preta"))
 		local beasts = Workspace:FindFirstChild("Beasts")
 		if beasts then consider(beasts:FindFirstChild("SueaSaming"), matchDef("saming")) end
-		for _, m in ipairs(nadiaModels()) do consider(m, matchDef("wanderingnadia")) end
+		for _, m in ipairs(popModels()) do consider(m, matchDef("pop_goon")) end
 		primed = true
 	end
 
@@ -2457,7 +2460,7 @@ do
 			guide = { inst = mark, started = os.clock() }
 			task.delay(7, function() mark:Destroy() end)
 		end
-		announce({ label = "ผีปอป (ทดสอบ)", color = DefaultColorOf.Pop, distance = 60 })
+		announce({ label = "ผียายสปีด (ทดสอบ)", color = DefaultColorOf.Pop, distance = 60 })
 	end
 
 	local clock, scanAcc = 0, 1
