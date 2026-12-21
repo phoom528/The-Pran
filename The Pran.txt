@@ -285,6 +285,7 @@ local ORE_DEFS = {
 	{ item = "IronClusters",      path = { "Map_Forest", "RocksDesign", "Clusters" },      name = "แร่เหล็ก Iron (Clusters)",      color = Color3.fromRGB(190, 205, 225) },
 	{ item = "IronBoulders",      path = { "Map_Forest", "RocksDesign", "Boulders" },      name = "แร่เหล็ก Iron (Boulders)",      color = Color3.fromRGB(150, 170, 195) },
 	{ item = "IronMossyBoulders", path = { "Map_Forest", "JungleDensify", "MossyBoulders" }, name = "แร่เหล็ก Iron (MossyBoulders)", color = Color3.fromRGB(130, 185, 165) },
+	{ item = "IronMossyRockClusters", path = { "Map_Forest", "JungleDensify", "MossyRockClusters" }, name = "แร่เหล็ก Iron (MossyRockClusters)", color = Color3.fromRGB(110, 200, 150) },
 }
 
 local BOSS_DEFS = {
@@ -1762,6 +1763,7 @@ local function oreAuraStep()
 		end
 		local jd = mf and mf:FindFirstChild("JungleDensify")
 		if jd and jd:FindFirstChild("MossyBoulders") then oreFolders[#oreFolders + 1] = jd.MossyBoulders end
+		if jd and jd:FindFirstChild("MossyRockClusters") then oreFolders[#oreFolders + 1] = jd.MossyRockClusters end
 		for _, folder in ipairs(oreFolders) do
 			for _, ore in ipairs(folder:GetChildren()) do
 				local part = ore:IsA("BasePart") and ore or (ore.PrimaryPart or ore:FindFirstChildWhichIsA("BasePart", true))
@@ -2121,10 +2123,51 @@ do
 		pcall(function() gui.Parent = getUiParent() end); if not gui.Parent then gui.Parent = LocalPlayer:FindFirstChildOfClass("PlayerGui") end
 		root = mk("Frame", { Size = UDim2.fromOffset(W, H), Position = UDim2.new(0.5, -W / 2, 0.5, -H / 2), BackgroundColor3 = Color3.fromRGB(20, 20, 26) }, gui); corner(root, 8)
 		local bar = mk("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = Color3.fromRGB(30, 30, 40) }, root); corner(bar, 8)
-		mk("TextLabel", { Size = UDim2.new(1, -130, 1, 0), Position = UDim2.fromOffset(10, 0), BackgroundTransparency = 1, Text = "phm.DevHub  •  All DeBug", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Color3.new(1, 1, 1), TextXAlignment = Enum.TextXAlignment.Left }, bar)
+		mk("TextLabel", { Size = UDim2.new(1, -165, 1, 0), Position = UDim2.fromOffset(10, 0), BackgroundTransparency = 1, Text = "phm.DevHub  •  All DeBug  (ลากที่แถบนี้)", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Color3.new(1, 1, 1), TextXAlignment = Enum.TextXAlignment.Left }, bar)
 		local function mkBtn(parent, text, w, cb) local b = mk("TextButton", { Size = UDim2.fromOffset(w, 22), BackgroundColor3 = Color3.fromRGB(45, 45, 58), Text = text, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = Color3.new(1, 1, 1) }, parent); corner(b, 5); b.MouseButton1Click:Connect(cb); return b end
 		mkBtn(bar, "X", 26, function() DebugUI.setVisible(false) end).Position = UDim2.new(1, -30, 0, 3)
 		pauseBtn = mkBtn(bar, "Pause", 62, function() Debug.paused = not Debug.paused; pauseBtn.Text = Debug.paused and "Resume" or "Pause" end); pauseBtn.Position = UDim2.new(1, -98, 0, 3)
+
+		-- ปุ่มย่อ/ขยายหน้าต่าง (เหลือแค่แถบหัว)
+		local collapsed = false
+		local minBtn
+		minBtn = mkBtn(bar, "—", 26, function()
+			collapsed = not collapsed
+			for _, ch in ipairs(root:GetChildren()) do
+				if ch ~= bar and ch:IsA("GuiObject") then ch.Visible = not collapsed end
+			end
+			root.Size = UDim2.fromOffset(W, collapsed and 28 or H)
+			minBtn.Text = collapsed and "+" or "—"
+			if not collapsed then refreshFilter() end
+		end)
+		minBtn.Position = UDim2.new(1, -128, 0, 3)
+
+		-- ลากหน้าต่างด้วยแถบหัว (รองรับเมาส์และนิ้วบนมือถือ)
+		local dragging, dragStart, startPos, dragInput, moveConn, endConn
+		local function stopDrag()
+			dragging = false
+			if moveConn then moveConn:Disconnect(); moveConn = nil end
+			if endConn then endConn:Disconnect(); endConn = nil end
+		end
+		bar.InputBegan:Connect(function(input)
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+			stopDrag()
+			dragging, dragStart, dragInput = true, input.Position, input
+			startPos = root.AbsolutePosition
+			moveConn = UserInputService.InputChanged:Connect(function(i)
+				if not dragging then return end
+				if i.UserInputType ~= Enum.UserInputType.MouseMovement and i ~= dragInput then return end
+				local d = i.Position - dragStart
+				local c2 = Workspace.CurrentCamera
+				local vps = c2 and c2.ViewportSize or Vector2.new(1280, 720)
+				local nx = math.clamp(startPos.X + d.X, 0, math.max(0, vps.X - 80))
+				local ny = math.clamp(startPos.Y + d.Y, 0, math.max(0, vps.Y - 28))
+				root.Position = UDim2.fromOffset(nx, ny)
+			end)
+			endConn = UserInputService.InputEnded:Connect(function(i)
+				if i == dragInput or i.UserInputType == Enum.UserInputType.MouseButton1 then stopDrag() end
+			end)
+		end)
 		statsLabel = mk("TextLabel", { Position = UDim2.fromOffset(6, 32), Size = UDim2.new(1, -12, 0, STAT_H), BackgroundColor3 = Color3.fromRGB(14, 14, 18), Font = Enum.Font.Code, TextSize = TEXT_SZ - 1, TextColor3 = Color3.fromRGB(190, 230, 255), TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, root); corner(statsLabel, 5)
 		local chipsY = 36 + STAT_H
 		local chipFrame = mk("ScrollingFrame", { Position = UDim2.fromOffset(4, chipsY), Size = UDim2.new(1, -8, 0, 22), BackgroundTransparency = 1, ScrollBarThickness = 0, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X }, root)
@@ -2339,8 +2382,8 @@ do
 	-- 1. ตั้งค่า ESP
 	local MainTab = Window:Tab({ Title = "ตั้งค่า ESP", Icon = "sliders-horizontal" })
 	featureToggle(MainTab, "ESP", "เปิด ESP (Master)")
-	addSlider(MainTab, "ระยะ Chams สูงสุด", 0, 2000, 10, Settings, "MaxDistance")
-	addSlider(MainTab, "ระยะการ์ดชื่อ/HP/ระยะ", 50, 1500, 25, Settings, "LabelDistance")
+	addSlider(MainTab, "ระยะ Chams สูงสุด", 0, 5000, 25, Settings, "MaxDistance")
+	addSlider(MainTab, "ระยะการ์ดชื่อ/HP/ระยะ", 0, 5000, 25, Settings, "LabelDistance")
 	simpleToggle(MainTab, "ซ่อนเป้าที่ตายแล้ว (HP <= 0)", Settings, "HideDead")
 	simpleToggle(MainTab, "แสดงชื่อ", Settings, "ShowName")
 	simpleToggle(MainTab, "แสดงระยะห่าง", Settings, "ShowDistance")
@@ -2377,7 +2420,7 @@ do
 	-- 3. ESP แร่
 	local OreTab = Window:Tab({ Title = "ESP แร่", Icon = "gem" })
 	simpleToggle(OreTab, "เปิด ESP แร่ทั้งหมด", Settings.Categories, "Ores", markDirty)
-	addSlider(OreTab, "ระยะ ESP แร่", 50, 2000, 10, Settings, "OreDistance")
+	addSlider(OreTab, "ระยะ ESP แร่", 0, 5000, 25, Settings, "OreDistance")
 	itemToggles(OreTab, ORE_KEYS)
 	addItemColorpickers(OreTab, ORE_KEYS)
 
