@@ -296,6 +296,17 @@ local BOSS_DEFS = {
 	{ item = "Saming",  kw = "saming",  label = "เสือสมิง (Saming)", color = Color3.fromRGB(255, 50, 50) },
 }
 
+BOSS_DEFS[#BOSS_DEFS + 1] = { item = "Pop", kw = "wanderingnadia", label = "ผีปอป (Phi Pop)", color = Color3.fromRGB(170, 255, 60) }
+
+local function nadiaModels()
+	local n = Workspace:FindFirstChild("WanderingNadia")
+	if not n then return {} end
+	if not n:IsA("Folder") then return { n } end
+	local out = {}
+	for _, c in ipairs(n:GetChildren()) do if c:IsA("Model") then out[#out + 1] = c end end
+	return out
+end
+
 local FOLDER_DEFS = {
 	{
 		cat = "Animals", path = { "Animals" },
@@ -420,6 +431,11 @@ local Settings = {
 		TargetGroup = "Both",
 	},
 
+	More = {
+		Circle = false, Spirit = false, Portal = false,
+		CircleStyle = "รูนคลาสสิก", CircleColor = "ตามโหมด", CircleMotion = "หมุนสวนกัน", CircleSize = 5,
+		SpiritStyle = "ดวงแก้ว", SpiritColor = "ฟ้าคราม", SpiritMotion = "ลอยข้างไหล่",
+	},
 	NoFallDebug = false,
 	Misc = { Fullbright = false, NoFog = false, InstantPrompt = false, AutoHeal = false, AutoHealHP = 70 },
 
@@ -440,8 +456,9 @@ local Keys = {
 	FlyUp = Enum.KeyCode.Space,
 	FlyDown = Enum.KeyCode.LeftShift,
 	AimLock = Enum.KeyCode.E,
+	Reload = Enum.KeyCode.R,
 }
-local IgnoreKey, IgnoreKeyUntil = nil, 0
+local PendingBind = nil -- ฟังก์ชันรอรับปุ่มใหม่
 
 -- ==================== NOFALL / HOOK / CONFIG / DEBUG ====================
 local function normName(name)
@@ -515,6 +532,7 @@ local function saveConfig()
 				Velocity = Settings.Velocity,
 				Aimbot = Settings.Aimbot,
 				Misc = Settings.Misc,
+				More = Settings.More,
 				Categories = Settings.Categories,
 				Items = Settings.Items,
 				ItemColors = itemColors,
@@ -583,6 +601,8 @@ local function loadConfig()
 		end
 	end)
 end
+-- ค่าเริ่มต้นจริง (เก็บก่อนโหลด Config) ใช้กับปุ่มรีเซ็ต
+local Factory = { Aimbot = table.clone(Settings.Aimbot), Velocity = table.clone(Settings.Velocity) }
 loadConfig()
 
 local function addCustomName(text)
@@ -1287,6 +1307,10 @@ do
 			if preta then add(preta, LabelOf.Preta, "Preta", true, false) end
 		end
 
+		if Settings.Categories.Boss or Settings.Items.Pop then
+			for _, m in ipairs(nadiaModels()) do add(m, LabelOf.Pop, "Pop", true, false) end
+		end
+
 		local beasts = Workspace:FindFirstChild("Beasts")
 		if beasts then
 			if Settings.Categories.Boss or Settings.Items.Tiger then
@@ -1372,6 +1396,7 @@ do
 			if gNorm then for _, c in ipairs(gNorm:GetChildren()) do pushModel(c, "Ghosts") end end
 			local preta = Workspace:FindFirstChild("Preta")
 			if preta then pushModel(preta, "Ghosts") end
+			for _, m in ipairs(nadiaModels()) do pushModel(m, "Ghosts") end
 			local beasts = Workspace:FindFirstChild("Beasts")
 			if beasts then
 				local tiger = beasts:FindFirstChild("Tiger"); if tiger then pushModel(tiger, "Ghosts") end
@@ -1398,7 +1423,7 @@ do
 			end
 		end
 		if ckey == "GiantSpirit" or ckey == "Spirit" or ckey == "Zombie" or ckey == "Krasue"
-			or ckey == "Krahang" or ckey == "Preta" or ckey == "Tiger" or ckey == "Saming" or ckey == "BossGeneric" then
+			or ckey == "Krahang" or ckey == "Preta" or ckey == "Tiger" or ckey == "Saming" or ckey == "Pop" or ckey == "BossGeneric" then
 			return "Ghosts"
 		end
 		return nil
@@ -1617,6 +1642,7 @@ do
 		end
 		if UserInputService:GetFocusedTextBox() ~= nil then return false end
 		local lk = A.LockKey or "MouseButton2"
+		if lk == "Custom" then return UserInputService:IsKeyDown(Keys.AimLock) end
 		if lk == "MouseButton2" then return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
 		elseif lk == "MouseButton1" then return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) end
 		local ok, kc = pcall(function() return Enum.KeyCode[lk] end)
@@ -2026,9 +2052,430 @@ defFeature("Hitbox", function() return Settings.Hitbox.Enabled end, function(v) 
 setFeature("AntiAFK", true)
 
 -- Sync initial loaded config states
-if Settings.Velocity.NoFallDamage then setFeature("NoFall", true) end
+if Settings.Velocity.NoFallDamage then Feature.NoFall.set(true) end
 if Settings.Misc.InstantPrompt then setInstantPrompt(true) end
 if Settings.Misc.Fullbright or Settings.Misc.NoFog then safeRun("lighting", Light.apply) end
+
+-- ==================== MORE: จอมเวทไซเบอร์ (เอฟเฟกต์ฝั่ง Client) ====================
+local More = {
+	circleStyles = { "รูนคลาสสิก", "ดาวแปดแฉก", "สุริยะ", "ไซเบอร์", "กาแล็กซี" },
+	circleMotions = { "หมุนสวนกัน", "เต้นตามจังหวะ", "คลื่น", "ลอยเป็นชั้น" },
+	spiritStyles = { "ดวงแก้ว", "ภูตคู่", "ผีเสื้อ", "ดาวตก", "วงแหวน" },
+	spiritMotions = { "ลอยข้างไหล่", "โคจรรอบตัว", "เลขแปดเหนือหัว", "ตามหลัง" },
+	colors = { "ตามโหมด", "ฟ้าคราม", "ม่วง", "ทอง", "แดงเลือด", "เขียวมรกต", "ชมพู", "รุ้ง" },
+}
+do
+	local TweenService = game:GetService("TweenService")
+	local rgb = Color3.fromRGB
+	local CYAN, PURPLE, GOLD, WHITE = rgb(70, 225, 255), rgb(175, 90, 255), rgb(255, 200, 70), rgb(255, 255, 255)
+	local PALETTE = { ["ฟ้าคราม"] = CYAN, ["ม่วง"] = PURPLE, ["ทอง"] = GOLD, ["แดงเลือด"] = rgb(255, 50, 60),
+		["เขียวมรกต"] = rgb(50, 255, 160), ["ชมพู"] = rgb(255, 100, 200) }
+
+	local function colorOf(name, t, shift)
+		if name == "รุ้ง" then return Color3.fromHSV((t * 0.12 + (shift or 0)) % 1, 0.75, 1) end
+		if PALETTE[name] then return PALETTE[name] end
+		if Settings.Velocity.FlyEnabled then return PURPLE end
+		if Settings.OreAura.Enabled or Settings.KillAura.Enabled then return GOLD end
+		return CYAN
+	end
+	local function neon(parent, size, shape)
+		local p = Instance.new("Part")
+		p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow, p.Massless = true, false, false, false, false, true
+		p.Material, p.Color, p.Size, p.Transparency = Enum.Material.Neon, CYAN, size, 0.15
+		if shape then p.Shape = shape end
+		p.Parent = parent
+		return p
+	end
+
+	-- ---------- วงเวทใต้เท้า ----------
+	local circle = nil
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.RespectCanCollide = true
+
+	local function destroyCircle()
+		if circle then circle.folder:Destroy(); circle = nil end
+	end
+	-- พิกัดออกแบบบนรัศมี 5 แล้วค่อยย่อขยายตาม CircleSize
+	local function buildCircle(style)
+		local folder = Instance.new("Folder"); folder.Name = "phm_MagicCircle"
+		local segs = {}
+		local function polar(r, deg) local q = math.rad(deg); return Vector3.new(math.cos(q) * r, 0, math.sin(q) * r) end
+		local function line(a, b, width, layer)
+			segs[#segs + 1] = { part = neon(folder, Vector3.new(width, 0.05, 1)), a = a, b = b, w = width, layer = layer }
+		end
+		local function ring(r, n, fill, width, layer)
+			for i = 0, n - 1 do line(polar(r, i * 360 / n), polar(r, (i + fill) * 360 / n), width, layer) end
+		end
+		local function poly(r, n, step, rot, width, layer)
+			for i = 0, n - 1 do line(polar(r, rot + i * 360 / n), polar(r, rot + (i + step) * 360 / n), width, layer) end
+		end
+		if style == "ดาวแปดแฉก" then
+			ring(5, 28, 1, 0.14, 1); poly(4.8, 4, 1, 0, 0.11, 2); poly(4.8, 4, 1, 45, 0.11, 2)
+			ring(3, 16, 0.6, 0.1, 3); poly(2.6, 8, 3, 0, 0.07, 1)
+		elseif style == "สุริยะ" then
+			ring(3, 20, 1, 0.16, 1)
+			for i = 0, 15 do line(polar(3.4, i * 22.5), polar(i % 2 == 0 and 5.6 or 4.4, i * 22.5), 0.16, 2) end
+			ring(1.8, 12, 0.5, 0.12, 3); ring(5.9, 32, 0.3, 0.08, 3)
+		elseif style == "ไซเบอร์" then
+			ring(5, 4, 0.7, 0.2, 1); ring(4.3, 6, 0.8, 0.09, 2); ring(3.4, 3, 0.55, 0.28, 3)
+			for i = 0, 7 do line(polar(1.6, i * 45), polar(3, i * 45 + 12), 0.08, 2) end
+			poly(1.6, 4, 1, 45, 0.1, 1)
+		elseif style == "กาแล็กซี" then
+			for arm = 0, 3 do
+				for k = 0, 8 do line(polar(0.8 + k * 0.48, arm * 90 + k * 22), polar(0.8 + (k + 1) * 0.48, arm * 90 + (k + 1) * 22), 0.2 - k * 0.015, 1) end
+			end
+			ring(5.4, 36, 0.25, 0.1, 2); ring(1, 10, 1, 0.12, 3)
+		else
+			ring(5, 24, 1, 0.14, 1); ring(3.8, 18, 0.65, 0.1, 2); poly(3.3, 6, 2, 0, 0.09, 3)
+			for i = 0, 11 do line(polar(4.15, i * 30), polar(4.7, i * 30 + 8), 0.12, 1) end
+		end
+		folder.Parent = Workspace.CurrentCamera
+		circle = { folder = folder, segs = segs, style = style }
+	end
+	local SPIN = { 0.5, -0.9, 0.3 }
+	local function stepCircle(t, root)
+		local M = Settings.More
+		if not M.Circle or not root then destroyCircle(); return end
+		if not circle or circle.style ~= M.CircleStyle or circle.folder.Parent ~= Workspace.CurrentCamera then
+			destroyCircle(); buildCircle(M.CircleStyle)
+		end
+		rayParams.FilterDescendantsInstances = { LocalPlayer.Character }
+		local hit = Workspace:Raycast(root.Position, Vector3.new(0, -12, 0), rayParams)
+		local y = hit and (hit.Position.Y + 0.1) or (root.Position.Y - 3)
+		local base = CFrame.new(root.Position.X, y, root.Position.Z)
+		local scale = M.CircleSize / 5
+		if M.CircleMotion == "เต้นตามจังหวะ" then scale = scale * (1 + 0.18 * math.abs(math.sin(t * 3.5)) ^ 3) end
+		for _, s in ipairs(circle.segs) do
+			local a, b = s.a * scale, s.b * scale
+			local lift = 0
+			if M.CircleMotion == "คลื่น" then
+				lift = 0.35 + 0.35 * math.sin(t * 4 + math.atan2(s.a.Z, s.a.X) * 3)
+			elseif M.CircleMotion == "ลอยเป็นชั้น" then
+				lift = (s.layer - 1) * 0.9 * (0.5 + 0.5 * math.sin(t * 2))
+			end
+			local len = (b - a).Magnitude
+			s.part.Size = Vector3.new(s.w, 0.05, len)
+			s.part.CFrame = base * CFrame.Angles(0, t * SPIN[s.layer], 0) * CFrame.new(0, lift, 0) * CFrame.lookAt((a + b) / 2, b)
+			s.part.Color = colorOf(M.CircleColor, t, s.layer * 0.12)
+		end
+	end
+
+	-- ---------- ภูตนำทาง (นำทางเฉพาะตอนบอสเกิด) ----------
+	local spirit = nil
+	local guide = nil -- { inst, started }
+
+	local function destroySpirit()
+		if spirit then spirit.folder:Destroy(); spirit = nil end
+	end
+	local function addTrail(part, half, life)
+		local a0 = Instance.new("Attachment", part); a0.Position = Vector3.new(0, half, 0)
+		local a1 = Instance.new("Attachment", part); a1.Position = Vector3.new(0, -half, 0)
+		local tr = Instance.new("Trail")
+		tr.Attachment0, tr.Attachment1, tr.Lifetime, tr.LightEmission = a0, a1, life, 1
+		tr.Transparency = NumberSequence.new(0.15, 1)
+		tr.WidthScale = NumberSequence.new(1, 0)
+		tr.Parent = part
+		return tr
+	end
+	local function buildSpirit(style, pos)
+		local folder = Instance.new("Folder"); folder.Name = "phm_Spirit"
+		local core = neon(folder, Vector3.new(0.7, 0.7, 0.7), Enum.PartType.Ball)
+		core.Position = pos
+		local trails, bits = {}, {}
+		local function bit(size, shape, offset, trail)
+			local p = neon(folder, size, shape); p.Position = pos
+			bits[#bits + 1] = { part = p, offset = offset }
+			if trail then trails[#trails + 1] = addTrail(p, 0.14, 0.6) end
+		end
+		if style == "ภูตคู่" then
+			core.Size = Vector3.new(0.35, 0.35, 0.35)
+			for i = 0, 1 do
+				bit(Vector3.new(0.45, 0.45, 0.45), Enum.PartType.Ball, function(t)
+					local q = t * 5 + i * math.pi
+					return CFrame.new(math.cos(q) * 1.1, math.sin(q * 2) * 0.3, math.sin(q) * 1.1)
+				end, true)
+			end
+		elseif style == "ผีเสื้อ" then
+			core.Size = Vector3.new(0.4, 0.4, 0.4)
+			trails[1] = addTrail(core, 0.18, 0.7)
+			for _, side in ipairs({ -1, 1 }) do
+				for k = 0, 1 do
+					bit(Vector3.new(k == 0 and 1.1 or 0.7, 0.05, k == 0 and 0.75 or 0.5), nil, function(t)
+						return CFrame.Angles(0, 0, side * math.sin(t * 9) * 0.8)
+							* CFrame.new(side * (k == 0 and 0.65 or 0.45), 0, k == 0 and -0.25 or 0.4)
+							* CFrame.Angles(0, side * (k == 0 and 0.35 or -0.45), 0)
+					end)
+				end
+			end
+		elseif style == "ดาวตก" then
+			core.Size = Vector3.new(0.5, 0.5, 0.5)
+			trails[1] = addTrail(core, 0.3, 1.6)
+			local axes = { CFrame.identity, CFrame.Angles(0, math.pi / 2, 0), CFrame.Angles(math.pi / 2, 0, 0) }
+			for _, axis in ipairs(axes) do
+				bit(Vector3.new(0.12, 0.12, 2), nil, function(t) return CFrame.Angles(t * 2, t * 3, 0) * axis end)
+			end
+		elseif style == "วงแหวน" then
+			trails[1] = addTrail(core, 0.25, 0.8)
+			for i = 0, 9 do
+				bit(Vector3.new(0.18, 0.18, 0.4), nil, function(t)
+					local q = t * 3 + i * math.pi / 5
+					return CFrame.Angles(0.5, t, 0.3) * CFrame.new(math.cos(q) * 1.1, 0, math.sin(q) * 1.1) * CFrame.Angles(0, -q, 0)
+				end)
+			end
+		else
+			trails[1] = addTrail(core, 0.28, 0.9)
+			local dust = Instance.new("ParticleEmitter")
+			dust.Rate, dust.Lifetime, dust.Speed, dust.LightEmission = 14, NumberRange.new(0.4, 0.9), NumberRange.new(0.3, 1), 1
+			dust.Size = NumberSequence.new(0.18, 0)
+			dust.Parent = core
+		end
+		local light = Instance.new("PointLight"); light.Range, light.Brightness = 10, 1.5; light.Parent = core
+		folder.Parent = Workspace.CurrentCamera
+		spirit = { folder = folder, core = core, trails = trails, bits = bits, light = light, style = style, pos = pos }
+	end
+	local function idleSpot(motion, t, root)
+		if motion == "โคจรรอบตัว" then
+			return root.Position + Vector3.new(math.cos(t * 1.8) * 4, 1 + math.sin(t * 3) * 1.2, math.sin(t * 1.8) * 4)
+		elseif motion == "เลขแปดเหนือหัว" then
+			return root.Position + Vector3.new(math.sin(t * 1.6) * 3, 4.5 + math.sin(t * 6) * 0.2, math.sin(t * 3.2) * 1.5)
+		elseif motion == "ตามหลัง" then
+			return root.Position - root.CFrame.LookVector * 4 + Vector3.new(0, 1.5 + math.sin(t * 2.5) * 0.5, 0)
+		end
+		local cam = Workspace.CurrentCamera
+		return root.Position + cam.CFrame.RightVector * 3 + Vector3.new(0, 2.5 + math.sin(t * 3) * 0.4, 0)
+	end
+	local function stepSpirit(t, dt, root)
+		local M = Settings.More
+		local cam = Workspace.CurrentCamera
+		if not M.Spirit or not root or not cam then destroySpirit(); return end
+		if not spirit or spirit.style ~= M.SpiritStyle or spirit.folder.Parent ~= cam then
+			destroySpirit(); buildSpirit(M.SpiritStyle, idleSpot(M.SpiritMotion, t, root))
+		end
+		local goal, speed = idleSpot(M.SpiritMotion, t, root), 8
+		if guide then
+			local inst = guide.inst
+			local hum = inst.Parent and inst:FindFirstChildWhichIsA("Humanoid", true)
+			local ok, cf = pcall(function() return inst:GetPivot() end)
+			if not inst.Parent or not ok or (hum and hum.Health <= 0) or os.clock() - guide.started > 90 then
+				guide = nil
+			else
+				local d = cf.Position - root.Position
+				if d.Magnitude < 25 then guide = nil -- ถึงบอสแล้ว
+				else
+					local reach = 6 + 30 * ((t * 0.7) % 1)
+					goal, speed = root.Position + d.Unit * math.min(reach, d.Magnitude) + Vector3.new(0, 3, 0), 12
+				end
+			end
+		end
+		if (spirit.pos - root.Position).Magnitude > 150 then spirit.pos = goal end
+		spirit.pos = spirit.pos:Lerp(goal, math.clamp(1 - math.exp(-speed * dt), 0, 1))
+		local color, second = colorOf(M.SpiritColor, t), colorOf(M.SpiritColor, t, 0.3)
+		spirit.core.Position, spirit.core.Color, spirit.light.Color = spirit.pos, color, color
+		for _, b in ipairs(spirit.bits) do
+			b.part.CFrame = CFrame.new(spirit.pos) * b.offset(t)
+			b.part.Color = second
+		end
+		local seq = ColorSequence.new(color, second)
+		for _, tr in ipairs(spirit.trails) do tr.Color = seq end
+	end
+
+	-- ---------- แจ้งเตือนบอส: รอยแยกมิติแบบภาพยนตร์ ----------
+	local portalGui, portalBusy = nil, false
+	local queue = {}
+
+	local function make(class, props, parent)
+		local o = Instance.new(class)
+		for k, v in pairs(props) do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+	local function tween(obj, time, props, style)
+		TweenService:Create(obj, TweenInfo.new(time, style or Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props):Play()
+	end
+	local MID = Vector2.new(0.5, 0.5)
+	local function bar(parent, color, size, pos, z)
+		return make("Frame", { AnchorPoint = MID, Position = pos, Size = size, BorderSizePixel = 0, BackgroundColor3 = color, ZIndex = z or 1 }, parent)
+	end
+	local function fadeEnds(obj, mid)
+		make("UIGradient", { Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, mid or 0), NumberSequenceKeypoint.new(1, 1) }) }, obj)
+	end
+	local function label(parent, text, size, y, color, font, z)
+		return make("TextLabel", { AnchorPoint = MID, Position = UDim2.new(0.5, 0, 0.5, y), Size = UDim2.fromOffset(600, size + 8),
+			BackgroundTransparency = 1, Font = font or Enum.Font.GothamBlack, TextSize = size, Text = text,
+			TextColor3 = color, TextTransparency = 1, ZIndex = z or 5 }, parent)
+	end
+
+	local function playPortal(info)
+		local cam = Workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		local gui = make("ScreenGui", { Name = "phm_PortalUI", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 120 }, nil)
+		pcall(function() gui.Parent = getUiParent() end)
+		if not gui.Parent then gui.Parent = LocalPlayer:FindFirstChildOfClass("PlayerGui") end
+		portalGui = gui
+		local flash = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = info.color, BackgroundTransparency = 0.65, BorderSizePixel = 0 }, gui)
+		tween(flash, 0.7, { BackgroundTransparency = 1 })
+		local group = make("CanvasGroup", { AnchorPoint = MID, Position = UDim2.new(0.5, 0, 0.27, 0),
+			Size = UDim2.fromOffset(700, 300), BackgroundTransparency = 1 }, gui)
+		make("UIScale", { Scale = math.clamp(vp.X / 760, 0.45, 1) }, group)
+		local center = UDim2.fromScale(0.5, 0.5)
+
+		-- แถบมืดขอบจาง + เส้นแสงบนล่างพุ่งออกจากกลาง
+		local band = bar(group, rgb(6, 3, 16), UDim2.fromOffset(700, 0), center, 2); fadeEnds(band, 0.1)
+		local top = bar(group, info.color, UDim2.fromOffset(0, 3), center, 4); fadeEnds(top)
+		local bottom = bar(group, info.color, UDim2.fromOffset(0, 3), center, 4); fadeEnds(bottom)
+		local rift = bar(group, WHITE, UDim2.fromOffset(0, 6), center, 6); fadeEnds(rift)
+		tween(rift, 0.3, { Size = UDim2.fromOffset(700, 6) })
+
+		-- ตราอัญเชิญ: สี่เหลี่ยมซ้อนหมุนสวนกัน
+		local sigils = {}
+		for i, px in ipairs({ 190, 190, 140, 140, 96 }) do
+			local sq = make("Frame", { AnchorPoint = MID, Position = center, Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, ZIndex = 1 }, group)
+			if i == 5 then make("UICorner", { CornerRadius = UDim.new(1, 0) }, sq) end
+			make("UIStroke", { Color = i % 2 == 0 and PURPLE or info.color, Thickness = i < 3 and 3 or 1.5, Transparency = 0.2 }, sq)
+			sigils[i] = { obj = sq, base = (i % 2) * 45, speed = (i % 2 == 0 and -1 or 1) * (20 + i * 9) }
+			tween(sq, 0.9, { Size = UDim2.fromOffset(px, px) }, Enum.EasingStyle.Back)
+		end
+
+		local head = label(group, "◆  B O S S   A W A K E N E D  ◆", 16, -42, GOLD, Enum.Font.Code)
+		local ghostA = label(group, info.label, 46, 4, CYAN, nil, 4)
+		local ghostB = label(group, info.label, 46, 4, rgb(255, 40, 90), nil, 4)
+		local name = label(group, info.label, 46, 4, WHITE)
+		make("UIStroke", { Color = info.color, Thickness = 2.5 }, name)
+		local sub = label(group, info.distance and string.format("ห่างออกไป %d m", info.distance) or "ปรากฏตัวแล้ว", 17, 46, info.color, Enum.Font.GothamBold)
+		local nameStroke = name:FindFirstChildOfClass("UIStroke")
+		nameStroke.Transparency = 1
+
+		task.delay(0.3, function()
+			if not gui.Parent then return end
+			tween(rift, 0.4, { BackgroundTransparency = 1 })
+			tween(band, 0.5, { Size = UDim2.fromOffset(700, 140) })
+			tween(top, 0.7, { Size = UDim2.fromOffset(660, 3), Position = UDim2.new(0.5, 0, 0.5, -68) })
+			tween(bottom, 0.7, { Size = UDim2.fromOffset(660, 3), Position = UDim2.new(0.5, 0, 0.5, 68) })
+			tween(head, 0.6, { TextTransparency = 0 })
+			name.TextTransparency, nameStroke.Transparency = 0, 0
+			name.MaxVisibleGraphemes = 0
+			tween(name, 0.6, { MaxVisibleGraphemes = utf8.len(info.label) }, Enum.EasingStyle.Linear)
+			tween(sub, 1, { TextTransparency = 0 })
+		end)
+
+		-- สะเก็ดแสงลอยขึ้น
+		local sparks = {}
+		for i = 1, 36 do
+			local len = math.random(6, 18)
+			local f = bar(group, i % 3 == 0 and GOLD or info.color, UDim2.fromOffset(2, len), center, 3)
+			sparks[i] = { obj = f, x = math.random(-320, 320), y = math.random(-90, 110), v = math.random(30, 110) }
+		end
+
+		local start = os.clock()
+		while not Unloaded and Settings.More.Portal and gui.Parent do
+			local age = os.clock() - start
+			if age >= 5.8 then break end
+			for _, s in ipairs(sigils) do s.obj.Rotation = s.base + age * s.speed end
+			for _, p in ipairs(sparks) do
+				local y = ((p.y - age * p.v + 110) % 220) - 110
+				p.obj.Position = UDim2.new(0.5, p.x, 0.5, y)
+				p.obj.BackgroundTransparency = math.abs(y) / 110
+			end
+			-- ตัวอักษรกระตุกแบบ glitch ช่วงเปิดตัว และกระตุกเบาๆ เป็นระยะ
+			local glitch = age > 0.9 and (age < 1.5 or (age % 1.3) < 0.12)
+			local shift = glitch and math.random(-9, 9) or 0
+			ghostA.Position = UDim2.new(0.5, -shift - 2, 0.5, 4); ghostB.Position = UDim2.new(0.5, shift + 2, 0.5, 4)
+			ghostA.TextTransparency = glitch and 0.35 or 1; ghostB.TextTransparency = glitch and 0.35 or 1
+			-- ประกาศเสร็จแล้วค่อยๆ เลือนหายไป
+			group.GroupTransparency = math.clamp((age - 4.2) / 1.6, 0, 1)
+			task.wait()
+		end
+		gui:Destroy(); portalGui = nil
+	end
+
+	local function announce(info)
+		if not Settings.More.Portal then return end
+		if #queue < 4 then queue[#queue + 1] = info end
+		if portalBusy then return end
+		portalBusy = true
+		task.spawn(function()
+			while #queue > 0 and not Unloaded and Settings.More.Portal do
+				safeRun("portal", playPortal, table.remove(queue, 1))
+				if portalGui then portalGui:Destroy(); portalGui = nil end
+			end
+			table.clear(queue)
+			portalBusy = false
+		end)
+	end
+
+	-- ---------- ตรวจจับเฉพาะผีบอสเกิด ----------
+	local seen = setmetatable({}, { __mode = "k" })
+	local lastByName, primed = {}, false
+
+	local function matchDef(name)
+		local lower = string.lower(name)
+		for _, def in ipairs(BOSS_DEFS) do
+			if def.item ~= "Tiger" and string.find(lower, def.kw, 1, true) then return def end
+		end
+		return nil
+	end
+	local function consider(inst, def)
+		if not inst or seen[inst] then return end
+		if not inst:IsA("Model") and not inst:IsA("BasePart") then return end
+		def = def or matchDef(inst.Name)
+		local hum = inst:FindFirstChildWhichIsA("Humanoid", true)
+		if not def and not hum then return end -- ข้ามของประกอบฉาก/เอฟเฟกต์ในโฟลเดอร์ Boss
+		if hum and hum.Health <= 0 then return end
+		seen[inst] = true
+		local label = def and def.label or inst.Name
+		local now = os.clock()
+		local recent = lastByName[label] and now - lastByName[label] < 30
+		lastByName[label] = now
+		if not primed or recent then return end
+		guide = { inst = inst, started = now }
+		local _, root = getCharHumanoid()
+		local ok, cf = pcall(function() return inst:GetPivot() end)
+		announce({ label = label, color = def and def.color or DefaultColorOf.BossGeneric,
+			distance = root and ok and math.floor((cf.Position - root.Position).Magnitude) or nil })
+	end
+	local function scanBosses()
+		local ghosts = Workspace:FindFirstChild("Ghosts")
+		local folder = ghosts and ghosts:FindFirstChild("Boss")
+		if folder then for _, c in ipairs(folder:GetChildren()) do consider(c) end end
+		consider(Workspace:FindFirstChild("Preta"), matchDef("preta"))
+		local beasts = Workspace:FindFirstChild("Beasts")
+		if beasts then consider(beasts:FindFirstChild("SueaSaming"), matchDef("saming")) end
+		for _, m in ipairs(nadiaModels()) do consider(m, matchDef("wanderingnadia")) end
+		primed = true
+	end
+
+	function More.test()
+		if not (Settings.More.Portal or Settings.More.Spirit) then notify("เปิดภูตหรือแจ้งเตือนบอสก่อน"); return end
+		local _, root = getCharHumanoid()
+		if Settings.More.Spirit and root then
+			local mark = Instance.new("Part")
+			mark.Anchored, mark.CanCollide, mark.CanQuery, mark.Transparency = true, false, false, 1
+			mark.Position = root.Position + root.CFrame.LookVector * 60
+			mark.Parent = Workspace.CurrentCamera
+			guide = { inst = mark, started = os.clock() }
+			task.delay(7, function() mark:Destroy() end)
+		end
+		announce({ label = "ผีปอป (ทดสอบ)", color = DefaultColorOf.Pop, distance = 60 })
+	end
+
+	local clock, scanAcc = 0, 1
+	bind(RunService.RenderStepped, function(dt)
+		if Unloaded then return end
+		clock = clock + dt; scanAcc = scanAcc + dt
+		local _, root = getCharHumanoid()
+		safeRun("circle", stepCircle, clock, root)
+		safeRun("spirit", stepSpirit, clock, dt, root)
+		if scanAcc >= 1 then scanAcc = 0; safeRun("bosswatch", scanBosses) end
+	end)
+
+	function More.shutdown()
+		destroyCircle(); destroySpirit()
+		table.clear(queue)
+		if portalGui then portalGui:Destroy(); portalGui = nil end
+	end
+end
 
 local DebugUI: { visible: boolean, [string]: any } = { visible = false }
 local function Unload()
@@ -2041,7 +2488,7 @@ local function Unload()
 		restoreWalk(hum); restoreJump(hum); clearNoclipParts(); cleanupFly()
 		if hum then hum.PlatformStand = false end
 	end)
-	pcall(Aimbot.shutdown); pcall(Light.shutdown); pcall(ESP.shutdown)
+	pcall(More.shutdown); pcall(Aimbot.shutdown); pcall(Light.shutdown); pcall(ESP.shutdown)
 	pcall(function() if FlyUI.gui then FlyUI.gui:Destroy(); FlyUI.gui = nil end end)
 	pcall(function() if MobileHUD.gui then MobileHUD.gui:Destroy(); MobileHUD.gui = nil end end)
 	pcall(function() if DebugUI.destroy then DebugUI.destroy() end end)
@@ -2325,10 +2772,17 @@ local function keyFromName(name)
 	local ok, kc = pcall(function() return Enum.KeyCode[name] end); return ok and kc or nil
 end
 bind(UserInputService.InputBegan, function(input, gameProcessed)
-	if gameProcessed or Unloaded or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
-	if input.KeyCode == IgnoreKey and os.clock() < IgnoreKeyUntil then return end
-	if input.KeyCode == Keys.Unload then Unload() end
-	if Settings.Aimbot.InstantReload and input.KeyCode == Enum.KeyCode.R then
+	if Unloaded or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+	-- รับปุ่มใหม่ก่อนเช็ค gameProcessed (Space/Shift มักถูกเกมใช้อยู่)
+	if PendingBind then
+		if UserInputService:GetFocusedTextBox() then return end
+		local apply = PendingBind; PendingBind = nil
+		apply(input.KeyCode)
+		return
+	end
+	if gameProcessed then return end
+	if input.KeyCode == Keys.Unload then Unload(); return end
+	if Settings.Aimbot.InstantReload and input.KeyCode == Keys.Reload then
 		safeRun("reload", fireReload)
 	end
 end)
@@ -2347,8 +2801,9 @@ do
 	local ResetList = {}
 	local function addSlider(tab, title, min, max, step, tbl, key, canReset)
 		local default = tbl[key]
+		local factory = tbl == Settings.Aimbot and Factory.Aimbot or Factory.Velocity
 		local el = tab:Slider({ Title = title, Value = { Min = min, Max = max, Default = default }, Step = step, Callback = function(v) tbl[key] = v; saveConfig() end })
-		if canReset then ResetList[#ResetList + 1] = { el = el, tbl = tbl, key = key, default = default } end
+		if canReset then ResetList[#ResetList + 1] = { el = el, tbl = tbl, key = key, default = factory[key] } end
 		return el
 	end
 	local function itemToggle(tab, key) simpleToggle(tab, LabelOf[key], Settings.Items, key, markDirty) end
@@ -2465,10 +2920,11 @@ do
 		})
 	end)
 	simpleToggle(AimTab, "มือถือ: ล็อกเฉพาะตอนกดปุ่ม AIM ค้าง", Settings.Aimbot, "MobileHold", function() refreshMobileHUD() end)
-	local lockLabels = { "คลิกขวา (MouseButton2)", "คลิกซ้าย (MouseButton1)", "ปุ่ม E", "ปุ่ม Q", "ปุ่ม F", "ปุ่ม LeftShift" }
+	local lockLabels = { "คลิกขวา (MouseButton2)", "คลิกซ้าย (MouseButton1)", "ปุ่ม E", "ปุ่ม Q", "ปุ่ม F", "ปุ่ม LeftShift", "ปุ่มกำหนดเอง (ตั้งในหน้าระบบ)" }
 	local lockMap = {
 		["คลิกขวา (MouseButton2)"] = "MouseButton2",
 		["คลิกซ้าย (MouseButton1)"] = "MouseButton1",
+		["ปุ่มกำหนดเอง (ตั้งในหน้าระบบ)"] = "Custom",
 		["ปุ่ม E"] = "E", ["ปุ่ม Q"] = "Q", ["ปุ่ม F"] = "F", ["ปุ่ม LeftShift"] = "LeftShift",
 	}
 	local curLockLabel = lockLabels[1]
@@ -2510,7 +2966,7 @@ do
 	addSlider(AimTab, "เล็งนำเป้าที่เคลื่อนที่ (วินาที, 0 = ปิด)", 0, 0.5, 0.01, Settings.Aimbot, "Lead", true)
 	addSlider(AimTab, "ระยะล็อกสูงสุด (studs)", 50, 1200, 25, Settings.Aimbot, "MaxDistance")
 	simpleToggle(AimTab, "แสดงวง FOV บนหน้าจอ", Settings.Aimbot, "ShowFOV")
-	featureToggle(AimTab, "InstantReload", "Instant Reload (กด R รีโหลดปืนทันที)")
+	featureToggle(AimTab, "InstantReload", "Instant Reload (กดปุ่มรีโหลดที่ตั้งไว้)")
 	simpleToggle(AimTab, "Auto Reload (รีโหลดซ้ำอัตโนมัติขณะถืออาวุธ)", Settings.Aimbot, "AutoReload")
 	addSlider(AimTab, "ความถี่ Auto Reload (วินาที)", 0.1, 3, 0.1, Settings.Aimbot, "AutoReloadDelay")
 
@@ -2575,6 +3031,34 @@ do
 	MiscTab:Button({ Title = "กดปั้มยาทันที (BandageSelfHeal)", Callback = fireBandageHeal })
 	featureToggle(MiscTab, "AntiAFK", "Anti-AFK")
 
+	-- More: เอฟเฟกต์ไซไฟแฟนตาซี
+	local MoreTab = Window:Tab({ Title = "More", Icon = "sparkles" })
+	local function pick(title, values, key)
+		pcall(function()
+			MoreTab:Dropdown({
+				Title = title, Values = values, Value = Settings.More[key],
+				Callback = function(opt)
+					if type(opt) == "table" then opt = opt.Title or opt.Name or opt[1] end
+					if table.find(values, opt) then Settings.More[key] = opt; saveConfig() end
+				end,
+			})
+		end)
+	end
+	MoreTab:Section({ Title = "วงเวทใต้เท้า" })
+	simpleToggle(MoreTab, "เปิดวงเวท", Settings.More, "Circle")
+	pick("แบบวงเวท", More.circleStyles, "CircleStyle")
+	pick("สีวงเวท", More.colors, "CircleColor")
+	pick("ท่าทางวงเวท", More.circleMotions, "CircleMotion")
+	addSlider(MoreTab, "ขนาดวงเวท", 3, 10, 1, Settings.More, "CircleSize")
+	MoreTab:Section({ Title = "ภูตนำทาง (นำทางเมื่อผีบอสเกิด)" })
+	simpleToggle(MoreTab, "เปิดภูต", Settings.More, "Spirit")
+	pick("แบบภูต", More.spiritStyles, "SpiritStyle")
+	pick("สีภูต", More.colors, "SpiritColor")
+	pick("ท่าทางภูต", More.spiritMotions, "SpiritMotion")
+	MoreTab:Section({ Title = "แจ้งเตือนผีบอสเกิด" })
+	simpleToggle(MoreTab, "เปิดแจ้งเตือนรอยแยกมิติ", Settings.More, "Portal")
+	MoreTab:Button({ Title = "ทดสอบแจ้งเตือนบอส", Callback = function() More.test() end })
+
 	-- 9. All DeBug
 	local DebugTab = Window:Tab({ Title = "All DeBug", Icon = "bug" })
 	DebugTab:Toggle({
@@ -2589,18 +3073,57 @@ do
 	local SysTab = Window:Tab({ Title = "ระบบ", Icon = "settings" })
 	SysTab:Section({ Title = "อุปกรณ์: " .. PLATFORM_DETAIL .. " | " .. EXECUTOR })
 	simpleToggle(SysTab, "แสดงปุ่มลอย AIM/RELOAD (มือถือ)", Settings, "ShowMobileButtons", function() refreshMobileHUD() end)
-	pcall(function()
-		SysTab:Keybind({
-			Title = "ปุ่มเปิด/ปิดเมนู", Value = Keys.Menu.Name,
-			Callback = function(v)
-				local kc = keyFromName(v); if not kc or kc == Keys.Menu then return end
-				if kc == Keys.Unload then notify("ปุ่มซ้ำกับ Unload"); return end
-				IgnoreKey, IgnoreKeyUntil = kc, os.clock() + 0.35
-				Keys.Menu = kc; pcall(function() Window:SetToggleKey(kc) end)
-				saveConfig()
+	SysTab:Section({ Title = "ปุ่มลัด (คลิกแล้วกดปุ่มใหม่, Esc = ยกเลิก)" })
+	local bindDefs = {
+		{ "Menu", "เปิด/ปิดเมนู" }, { "Unload", "ปิดสคริปต์" }, { "AimLock", "ล็อก Aimbot" },
+		{ "Reload", "รีโหลด" }, { "FlyUp", "บินขึ้น" }, { "FlyDown", "บินลง" },
+	}
+	local bindButtons = {}
+	local function refreshBinds()
+		for _, d in ipairs(bindDefs) do
+			local btn = bindButtons[d[1]]
+			if btn then pcall(function() btn:SetTitle(d[2] .. ": " .. Keys[d[1]].Name) end) end
+		end
+	end
+	local function isTaken(id, kc)
+		for other, used in pairs(Keys) do
+			if other ~= id and used == kc then
+				local system = id == "Menu" or id == "Unload" or other == "Menu" or other == "Unload"
+				local flyPair = (id == "FlyUp" and other == "FlyDown") or (id == "FlyDown" and other == "FlyUp")
+				if system or flyPair then return true end
+			end
+		end
+		return false
+	end
+	for _, d in ipairs(bindDefs) do
+		local id, title = d[1], d[2]
+		bindButtons[id] = SysTab:Button({
+			Title = title .. ": " .. Keys[id].Name,
+			Callback = function()
+				refreshBinds()
+				pcall(function() bindButtons[id]:SetTitle(title .. ": กดปุ่มใหม่...") end)
+				PendingBind = function(kc)
+					if kc == Enum.KeyCode.Escape or kc == Enum.KeyCode.Unknown then refreshBinds(); return end
+					if isTaken(id, kc) then notify("ปุ่ม " .. kc.Name .. " ถูกใช้อยู่"); refreshBinds(); return end
+					Keys[id] = kc
+					if id == "Menu" then
+						-- หน่วงเล็กน้อย ไม่ให้การกดครั้งนี้ไปเปิด/ปิดเมนู
+						task.delay(0.1, function() if not Unloaded then pcall(function() Window:SetToggleKey(kc) end) end end)
+					elseif id == "AimLock" then
+						Settings.Aimbot.LockKey = "Custom"
+					end
+					refreshBinds(); saveConfig()
+				end
 			end,
 		})
-	end)
+	end
+	SysTab:Button({ Title = "รีเซ็ตค่า Slider (Aimbot + Velocity)", Callback = function()
+		for _, r in ipairs(ResetList) do
+			pcall(function() r.el:Set(r.default) end)
+			r.tbl[r.key] = r.default
+		end
+		saveConfig(); notify("รีเซ็ตเป็นค่าเริ่มต้นแล้ว")
+	end })
 	SysTab:Button({ Title = "ปิดสคริปต์ทั้งหมด (Unload)", Callback = function() Unload() end })
 end
 
