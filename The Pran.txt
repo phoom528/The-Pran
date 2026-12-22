@@ -297,6 +297,8 @@ local BOSS_DEFS = {
 }
 
 BOSS_DEFS[#BOSS_DEFS + 1] = { item = "Pop", kw = "pop_goon", label = "ผียายสปีด (Pop_Goon)", color = Color3.fromRGB(170, 255, 60) }
+BOSS_DEFS[#BOSS_DEFS + 1] = { item = "PopGhost", kw = "pop", label = "ผีปอป (Pop)", color = Color3.fromRGB(255, 80, 140) }
+BOSS_DEFS[#BOSS_DEFS + 1] = { item = "WanderingNadia", kw = "wanderingnadia", label = "ผียายสปีด(ร่างปลอม)", color = Color3.fromRGB(200, 255, 90) }
 
 local function popModels()
 	local ghosts = Workspace:FindFirstChild("Ghosts")
@@ -427,6 +429,13 @@ local Settings = {
 		Burst = 1,
 	},
 
+	AxeAura = {
+		Enabled = false,
+		Range = 150,
+		TargetGroup = "Both",
+		Delay = 1.5,
+	},
+
 	Hitbox = {
 		Enabled = false,
 		Size = 8,
@@ -536,6 +545,11 @@ local function saveConfig()
 				Aimbot = Settings.Aimbot,
 				Misc = Settings.Misc,
 				More = Settings.More,
+				Tracer = Settings.Tracer,
+				KillAura = Settings.KillAura,
+				OreAura = Settings.OreAura,
+				AxeAura = Settings.AxeAura,
+				Hitbox = Settings.Hitbox,
 				Categories = Settings.Categories,
 				Items = Settings.Items,
 				ItemColors = itemColors,
@@ -1314,6 +1328,17 @@ do
 			for _, m in ipairs(popModels()) do add(m, LabelOf.Pop, "Pop", true, false) end
 		end
 
+		if Settings.Categories.Boss or Settings.Items.PopGhost then
+			local gNorm = findPath(Workspace, { "Ghosts", "Normal" })
+			local popGhost = gNorm and gNorm:FindFirstChild("Pop")
+			if popGhost then add(popGhost, LabelOf.PopGhost, "PopGhost", true, false) end
+		end
+
+		if Settings.Categories.Boss or Settings.Items.WanderingNadia then
+			local nadia = Workspace:FindFirstChild("WanderingNadia")
+			if nadia then add(nadia, LabelOf.WanderingNadia, "WanderingNadia", true, false) end
+		end
+
 		local beasts = Workspace:FindFirstChild("Beasts")
 		if beasts then
 			if Settings.Categories.Boss or Settings.Items.Tiger then
@@ -1399,6 +1424,8 @@ do
 			if gNorm then for _, c in ipairs(gNorm:GetChildren()) do pushModel(c, "Ghosts") end end
 			local preta = Workspace:FindFirstChild("Preta")
 			if preta then pushModel(preta, "Ghosts") end
+			local nadia = Workspace:FindFirstChild("WanderingNadia")
+			if nadia then pushModel(nadia, "Ghosts") end
 			for _, m in ipairs(popModels()) do pushModel(m, "Ghosts") end
 			local beasts = Workspace:FindFirstChild("Beasts")
 			if beasts then
@@ -1426,7 +1453,8 @@ do
 			end
 		end
 		if ckey == "GiantSpirit" or ckey == "Spirit" or ckey == "Zombie" or ckey == "Krasue"
-			or ckey == "Krahang" or ckey == "Preta" or ckey == "Tiger" or ckey == "Saming" or ckey == "Pop" or ckey == "BossGeneric" then
+			or ckey == "Krahang" or ckey == "Preta" or ckey == "Tiger" or ckey == "Saming"
+			or ckey == "Pop" or ckey == "PopGhost" or ckey == "WanderingNadia" or ckey == "BossGeneric" then
 			return "Ghosts"
 		end
 		return nil
@@ -1434,7 +1462,11 @@ do
 
 	function ESP.tick()
 		updateDynamicIndex()
-		if not Settings.ESPEnabled then if next(ActiveESP) ~= nil then clearAllESP() end; return end
+		local anyVisual = Settings.ChamsEnabled or Settings.ShowName or Settings.ShowDistance or Settings.ShowHealth or Settings.Tracer.Enabled
+		if not Settings.ESPEnabled or not anyVisual then
+			if next(ActiveESP) ~= nil then clearAllESP() end
+			return
+		end
 		if ESP.staticDirty or os.clock() - ESP.staticAt > STATIC_REFRESH then buildStatic() end
 
 		local cam = Workspace.CurrentCamera
@@ -1477,6 +1509,8 @@ do
 			local hum = entry.Humanoid
 			local isDead = item.hasHealth and hum ~= nil and hum.Parent ~= nil and hum.Health <= 0
 			local hideCard = Settings.HideDead and isDead and item.ckey ~= "Players"
+			entry.Hidden = hideCard
+			entry.FillColor = fill
 
 			local showName = Settings.ShowName and not hideCard
 			local showDist = Settings.ShowDistance and not hideCard
@@ -1546,7 +1580,7 @@ do
 			or (T.Origin == "Center" and Vector2.new(vp.X * 0.5, vp.Y * 0.5) or Vector2.new(vp.X * 0.5, vp.Y))
 		local idx = 0
 		for target, entry in pairs(ActiveESP) do
-			if target.Parent and entry.Anchor and entry.Anchor.Parent and entry.Highlight and entry.Highlight.Enabled then
+			if target.Parent and entry.Anchor and entry.Anchor.Parent and not entry.Hidden then
 				local grp = entry.TracerGroup
 				if grp and T[grp] then
 					local pos3D = entry.Anchor.Position
@@ -1572,7 +1606,7 @@ do
 						line.Position = UDim2.fromOffset(mid.X, mid.Y)
 						line.Size = UDim2.fromOffset(len, 1.5)
 						line.Rotation = math.deg(math.atan2(delta.Y, delta.X))
-						line.BackgroundColor3 = entry.Highlight.FillColor
+						line.BackgroundColor3 = entry.FillColor or Color3.new(1, 1, 1)
 						line.Visible = true
 					end
 				end
@@ -1688,11 +1722,11 @@ do
 		end
 		if not bestPart then return end
 		local aimPos = bestPart.Position
-	if (A.Lead or 0) > 0 then
-		local okV, vel = pcall(function() return bestPart.AssemblyLinearVelocity end)
-		if okV and vel then aimPos = aimPos + vel * math.clamp(A.Lead, 0, 1) end
-	end
-	local targetCF = CFrame.lookAt(cam.CFrame.Position, aimPos)
+		if (A.Lead or 0) > 0 then
+			local okV, vel = pcall(function() return bestPart.AssemblyLinearVelocity end)
+			if okV and vel then aimPos = aimPos + vel * math.clamp(A.Lead, 0, 1) end
+		end
+		local targetCF = CFrame.lookAt(cam.CFrame.Position, aimPos)
 		local alpha = A.Smooth >= 10 and 1 or math.clamp(1 - math.exp(-A.Smooth * dt * 3), 0.04, 1)
 		cam.CFrame = cam.CFrame:Lerp(targetCF, alpha)
 	end
@@ -1702,8 +1736,8 @@ do
 	end
 end
 
--- ==================== KILL AURA & HITBOX ====================
-local LastAuraTick, LastOreTick, AuraCombo, HitboxCache = 0, 0, 0, {}
+-- ==================== KILL AURA, ORE AURA, AXE AURA & HITBOX ====================
+local LastAuraTick, LastOreTick, LastAxeTick, AxeCasting, AxeFlying, AxeHooked, KillCombo, OreCombo, HitboxCache = 0, 0, 0, false, false, false, 0, 0, {}
 local function restoreHitboxes()
 	for part, orig in pairs(HitboxCache) do
 		if part and part.Parent then
@@ -1749,9 +1783,9 @@ local function killAuraStep()
 	local swing = remotes and remotes:FindFirstChild("SwordSwing")
 	local hit = remotes and remotes:FindFirstChild("SwordHit")
 	if swing and hit then
-		AuraCombo = (AuraCombo % 3) + 1
-		pcall(function() swing:FireServer(AuraCombo) end)
-		pcall(function() hit:FireServer(AuraCombo, hitModels) end)
+		KillCombo = (KillCombo % 3) + 1
+		pcall(function() swing:FireServer(KillCombo) end)
+		pcall(function() hit:FireServer(KillCombo, hitModels) end)
 		return
 	end
 
@@ -1842,11 +1876,74 @@ local function oreAuraStep()
 	local hit = remotes and remotes:FindFirstChild("SwordHit")
 	if swing and hit then
 		for _ = 1, math.clamp(math.floor(O.Burst or 1), 1, 5) do
-			AuraCombo = (AuraCombo % 3) + 1
-			pcall(function() swing:FireServer(AuraCombo) end)
-			pcall(function() hit:FireServer(AuraCombo, hitModels) end)
+			OreCombo = (OreCombo % 3) + 1
+			pcall(function() swing:FireServer(OreCombo) end)
+			pcall(function() hit:FireServer(OreCombo, hitModels) end)
 		end
 	end
+end
+
+local function ensureAxeHook(axeThrow)
+	if AxeHooked or not axeThrow then return end
+	AxeHooked = true
+	bind(axeThrow.OnClientEvent, function(action)
+		if action == "Stop" then
+			AxeFlying = false
+			LastAxeTick = os.clock() - math.max(1.5, Settings.AxeAura.Delay) + 0.15
+		end
+	end)
+end
+
+local function axeAuraStep()
+	local X = Settings.AxeAura
+	if not X.Enabled or AxeCasting then return end
+	local now = os.clock()
+	if AxeFlying and (now - LastAxeTick < 12) then return end
+	if now - LastAxeTick < math.max(1.5, X.Delay) then return end
+	local _, root = getCharHumanoid()
+	if not root then return end
+
+	local bestPart, bestDist = nil, X.Range
+	for _, entry in ipairs(ESP.getDynamicTargets(X.TargetGroup)) do
+		local m = entry.model
+		if m and m.Parent then
+			local hum = m:FindFirstChildOfClass("Humanoid") or m:FindFirstChildWhichIsA("Humanoid", true)
+			if hum and hum.Health > 0 then
+				local tp = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("Head") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
+				if tp then
+					local d = (tp.Position - root.Position).Magnitude
+					if d <= bestDist then
+						bestDist = d
+						bestPart = tp
+					end
+				end
+			end
+		end
+	end
+	if not bestPart then return end
+
+	local sys = ReplicatedStorage:FindFirstChild("Systems")
+	local combat = sys and sys:FindFirstChild("Combat")
+	local remotes = combat and combat:FindFirstChild("Remotes")
+	local axeThrow = remotes and remotes:FindFirstChild("AxeThrow")
+	if not axeThrow then return end
+	ensureAxeHook(axeThrow)
+
+	AxeCasting = true
+	AxeFlying = true
+	LastAxeTick = now
+	task.spawn(function()
+		pcall(function() axeThrow:FireServer("Cast") end)
+		task.wait(1.25)
+		if not Unloaded and Settings.AxeAura.Enabled and bestPart.Parent then
+			local _, r2 = getCharHumanoid()
+			if r2 then
+				local dir = (bestPart.Position - r2.Position).Unit
+				pcall(function() axeThrow:FireServer("Throw", dir) end)
+			end
+		end
+		AxeCasting = false
+	end)
 end
 
 local function hitboxStep()
@@ -2051,6 +2148,7 @@ defFeature("AutoHeal", function() return Settings.Misc.AutoHeal end, function(v)
 defFeature("AntiAFK", function() return AFK.conn ~= nil end, function(v) setAntiAFK(v) end)
 defFeature("KillAura", function() return Settings.KillAura.Enabled end, function(v) Settings.KillAura.Enabled = v end)
 defFeature("OreAura", function() return Settings.OreAura.Enabled end, function(v) Settings.OreAura.Enabled = v end)
+defFeature("AxeAura", function() return Settings.AxeAura.Enabled end, function(v) Settings.AxeAura.Enabled = v end)
 defFeature("Hitbox", function() return Settings.Hitbox.Enabled end, function(v) Settings.Hitbox.Enabled = v; if not v then restoreHitboxes() end end)
 setFeature("AntiAFK", true)
 
@@ -2078,7 +2176,7 @@ do
 		if name == "รุ้ง" then return Color3.fromHSV((t * 0.12 + (shift or 0)) % 1, 0.75, 1) end
 		if PALETTE[name] then return PALETTE[name] end
 		if Settings.Velocity.FlyEnabled then return PURPLE end
-		if Settings.OreAura.Enabled or Settings.KillAura.Enabled then return GOLD end
+		if Settings.OreAura.Enabled or Settings.KillAura.Enabled or Settings.AxeAura.Enabled then return GOLD end
 		return CYAN
 	end
 	local function neon(parent, size, shape)
@@ -2442,7 +2540,10 @@ do
 		local ghosts = Workspace:FindFirstChild("Ghosts")
 		local folder = ghosts and ghosts:FindFirstChild("Boss")
 		if folder then for _, c in ipairs(folder:GetChildren()) do consider(c) end end
+		local gNorm = ghosts and ghosts:FindFirstChild("Normal")
+		if gNorm then consider(gNorm:FindFirstChild("Pop"), matchDef("pop")) end
 		consider(Workspace:FindFirstChild("Preta"), matchDef("preta"))
+		consider(Workspace:FindFirstChild("WanderingNadia"), matchDef("wanderingnadia"))
 		local beasts = Workspace:FindFirstChild("Beasts")
 		if beasts then consider(beasts:FindFirstChild("SueaSaming"), matchDef("saming")) end
 		for _, m in ipairs(popModels()) do consider(m, matchDef("pop_goon")) end
@@ -2761,7 +2862,8 @@ bind(RunService.RenderStepped, function(dt)
 	Perf.fps = Perf.fps * 0.9 + (1 / math.max(dt, 1e-3)) * 0.1
 	safeRun("velocity", velocityStep); safeRun("aimbot", Aimbot.step, dt)
 	safeRun("tracers", ESP.updateTracers)
-	safeRun("killaura", killAuraStep); safeRun("oreaura", oreAuraStep); safeRun("autoheal", autoHealStep); safeRun("autoreload", autoReloadStep)
+	safeRun("killaura", killAuraStep); safeRun("oreaura", oreAuraStep); safeRun("axeaura", axeAuraStep)
+	safeRun("autoheal", autoHealStep); safeRun("autoreload", autoReloadStep)
 	local hs = env.phm_Hook or HookState; if (hs.qn or 0) > 0 then safeRun("remotes", flushRemoteQueue) end
 	espAccum = espAccum + dt; if espAccum >= ESP_INTERVAL then espAccum = 0; safeRun("esp", ESP.tick) end
 	hitboxAccum = hitboxAccum + dt; if hitboxAccum >= 0.2 then hitboxAccum = 0; safeRun("hitbox", hitboxStep) end
@@ -2769,11 +2871,6 @@ bind(RunService.RenderStepped, function(dt)
 end)
 bind(RunService.Stepped, function() if not Unloaded then safeRun("physics", physicsStep) end end)
 
-local function keyFromName(name)
-	if typeof(name) == "EnumItem" then name = name.Name end
-	if type(name) ~= "string" then return nil end
-	local ok, kc = pcall(function() return Enum.KeyCode[name] end); return ok and kc or nil
-end
 bind(UserInputService.InputBegan, function(input, gameProcessed)
 	if Unloaded or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
 	-- รับปุ่มใหม่ก่อนเช็ค gameProcessed (Space/Shift มักถูกเกมใช้อยู่)
@@ -2932,8 +3029,9 @@ do
 	}
 	local curLockLabel = lockLabels[1]
 	for lbl, code in pairs(lockMap) do if code == Settings.Aimbot.LockKey then curLockLabel = lbl; break end end
+	local lockDropdown
 	pcall(function()
-		AimTab:Dropdown({
+		lockDropdown = AimTab:Dropdown({
 			Title = "ปุ่มล็อก Aimbot (PC)", Values = lockLabels, Value = curLockLabel,
 			Callback = function(opt) if type(opt) == "table" then opt = opt.Title or opt.Name or opt[1] end; local k = lockMap[opt]; if k then Settings.Aimbot.LockKey = k; saveConfig() end end,
 		})
@@ -3000,6 +3098,20 @@ do
 			Title = "เป้าหมาย Hitbox", Values = groupLabels,
 			Value = groupLabelOf(Settings.Hitbox.TargetGroup),
 			Callback = function(opt) if type(opt) == "table" then opt = opt.Title or opt.Name or opt[1] end; local g = groupMap[opt]; if g then Settings.Hitbox.TargetGroup = g; saveConfig() end end,
+		})
+	end)
+
+	-- 7.5 For Axe (ปาขวานอัตโนมัติ Smart Cooldown)
+	local AxeTab = Window:Tab({ Title = "For Axe", Icon = "axe" })
+	AxeTab:Section({ Title = "Axe Aura (ปาขวานล็อกเป้า + Smart Cooldown)" })
+	featureToggle(AxeTab, "AxeAura", "เปิด Axe Aura")
+	addSlider(AxeTab, "ระยะปาขวาน (studs)", 10, 500, 10, Settings.AxeAura, "Range")
+	addSlider(AxeTab, "ความเร็วในการปา (วินาที, ต่ำสุด 1.5)", 1.5, 15, 0.5, Settings.AxeAura, "Delay")
+	pcall(function()
+		AxeTab:Dropdown({
+			Title = "เป้าหมาย Axe Aura", Values = groupLabels,
+			Value = groupLabelOf(Settings.AxeAura.TargetGroup),
+			Callback = function(opt) if type(opt) == "table" then opt = opt.Title or opt.Name or opt[1] end; local g = groupMap[opt]; if g then Settings.AxeAura.TargetGroup = g; saveConfig() end end,
 		})
 	end)
 
@@ -3114,6 +3226,7 @@ do
 						task.delay(0.1, function() if not Unloaded then pcall(function() Window:SetToggleKey(kc) end) end end)
 					elseif id == "AimLock" then
 						Settings.Aimbot.LockKey = "Custom"
+						if lockDropdown then pcall(function() lockDropdown:Select("ปุ่มกำหนดเอง (ตั้งในหน้าระบบ)") end) end
 					end
 					refreshBinds(); saveConfig()
 				end
