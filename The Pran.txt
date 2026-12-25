@@ -1,7 +1,7 @@
 --[[
 	phm.DevHub v3.5  -  Roblox Client / Executor (PC + Mobile iOS/Android, รองรับ Delta)
 	- v3.5: ตรวจจับ iOS/Android/PC อัตโนมัติ, ปุ่มลอย AIM/RELOAD บนมือถือ, จำ Config แยกตามอุปกรณ์, ลดภาระ ESP บนมือถือ
-	- แก้ไข Bug ทั้ง 8 จุด (Card.Size, Aimbot FPS-independent, ResetList, DebugUI Search/Chips/Stats, IgnoreKey, Recent, BossGeneric, WindUI warn)
+	- แก้ไข Bug ทั้ง 8 จุด (Card.Size, aAimbot FPS-independent, ResetList, DebugUI Search/Chips/Stats, IgnoreKey, Recent, BossGeneric, WindUI warn)
 	- ปลดล็อกขีดจำกัด MaxHighlights แสดง Chams ทุกเป้าหมายที่เปิดใช้งาน ESP
 	- บันทึก/โหลด Config ครบทุกการตั้งค่า (Settings, Keys, ItemColors, CustomNames)
 	- เพิ่ม Custom Keybind ครบทุกปุ่ม + ปุ่มล็อก Aimbot บน PC
@@ -16,6 +16,7 @@ local UserInputService = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
 local LogService = game:GetService("LogService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
 
 local LocalPlayer = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
@@ -73,6 +74,16 @@ local DEBUG_CAP = 800
 -- ==================== CORE HELPERS ====================
 local Unloaded = false
 local T0 = os.clock()
+
+local function fallbackNotify(title, text)
+	pcall(function()
+		StarterGui:SetCore("SendNotification", {
+			Title = title or "phm.DevHub",
+			Text = tostring(text),
+			Duration = 8,
+		})
+	end)
+end
 
 local function newScope()
 	local s = { conns = {} }
@@ -185,11 +196,11 @@ dbg("SYS", string.format("เริ่มสคริปต์ v3.5 | %s | %s | 
 local function httpGet(url)
 	local ok, res = pcall(function() return game:HttpGet(url) end)
 	if ok and type(res) == "string" and #res > 0 then return res end
-	local reqFn = request or http_request or (syn and syn.request)
+	local reqFn = request or http_request or (syn and syn.request) or (http and http.request)
 	if reqFn then
 		local ok2, r = pcall(reqFn, { Url = url, Method = "GET" })
 		if ok2 and type(r) == "table" and type(r.Body) == "string" and #r.Body > 0
-			and (r.StatusCode == nil or r.StatusCode == 200) then
+			and (r.StatusCode == nil or (r.StatusCode >= 200 and r.StatusCode < 400)) then
 			return r.Body
 		end
 	end
@@ -239,6 +250,7 @@ end
 local WindUI = loadWindUI()
 if not WindUI then
 	warn(TAG .. "ไม่สามารถโหลด WindUI ได้ (ตรวจสอบอินเทอร์เน็ตหรือ Executor)")
+	fallbackNotify("phm.DevHub Error", "โหลด WindUI ไม่สำเร็จ (เช็คเน็ต / GitHub / Cache)")
 	return
 end
 
@@ -248,7 +260,7 @@ local okWin, Window = pcall(function()
 		Icon = "eye",
 		Author = "The Pran Pc/Mobile",
 		Folder = "phm_DevHub",
-		Size = IS_MOBILE and UDim2.fromOffset(480, 320) or UDim2.fromOffset(580, 460),
+		Size = IS_MOBILE and UDim2.fromOffset(440, 300) or UDim2.fromOffset(580, 460),
 		OpenButton = {
 			Title = "phm.DevHub",
 			Icon = "eye",
@@ -263,6 +275,7 @@ local okWin, Window = pcall(function()
 end)
 if not okWin or not Window then
 	warn(TAG .. "สร้างหน้าต่าง WindUI ไม่สำเร็จ: " .. tostring(Window))
+	fallbackNotify("phm.DevHub Error", "สร้างหน้าต่าง WindUI ไม่สำเร็จ")
 	return
 end
 
@@ -2076,9 +2089,12 @@ end
 local function velocityStep()
 	local V = Settings.Velocity; local hum, root = getCharHumanoid(); if not hum then return end
 	if V.WalkSpeedEnabled then
-		local ws = math.clamp(V.WalkSpeed, 16, 300); local cur = hum.WalkSpeed
-		if cur ~= Defaults.WalkOwn then Defaults.Walk = cur > 0 and cur or (Defaults.Walk or 16) end
-		if cur ~= ws then hum.WalkSpeed = ws end; Defaults.WalkOwn = ws
+		local ws = math.clamp(V.WalkSpeed, 16, 300)
+		if Defaults.Walk == nil then
+			Defaults.Walk = hum.WalkSpeed > 0 and hum.WalkSpeed or 16
+		end
+		if hum.WalkSpeed ~= ws then hum.WalkSpeed = ws end
+		Defaults.WalkOwn = ws
 	end
 	if V.JumpBoostEnabled then
 		if not Defaults.Jump then Defaults.Jump = { UseJumpPower = hum.UseJumpPower, JumpPower = hum.JumpPower, JumpHeight = hum.JumpHeight } end
@@ -2764,7 +2780,7 @@ do
 		mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4) }, bottom)
 		mkBtn(bottom, "Copy All", 76, function() DebugUI.copyAll() end); mkBtn(bottom, "Clear", 52, function() DebugUI.clear() end)
 		autoBtn = mkBtn(bottom, "Auto: ON", 72, function() autoScroll = not autoScroll; autoBtn.Text = autoScroll and "Auto: ON" or "Auto: OFF" end)
-		searchBox = mk("TextBox", { Size = UDim2.new(1, -216, 0, 22), BackgroundColor3 = Color3.fromRGB(30, 30, 40), PlaceholderText = "ค้นหา Log...", Text = "", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = Color3.new(1, 1, 1), ClearTextOnFocus = false }, bottom); corner(searchBox, 5)
+		searchBox = mk("TextBox", { Size = UDim2.new(1, -216, 0, 22), BackgroundColor3 = Color3.fromRGB(30, 30, 40), PlaceholderText = "ค้นหา Log...", Text = "", Font = Enum.Font.Gotham, TextSize = 12, TextColor3.new(1, 1, 1), ClearTextOnFocus = false }, bottom); corner(searchBox, 5)
 		searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 			Debug.search = string.lower(searchBox.Text)
 			refreshFilter()
@@ -2906,7 +2922,7 @@ end)
 pcall(function() Window:SetToggleKey(Keys.Menu) end)
 
 -- ==================== WINDUI TABS ====================
-do
+local okTabs, errTabs = pcall(function()
 	local function featureToggle(tab, id, title)
 		local f = Feature[id]
 		f.el = tab:Toggle({ Title = title, Value = f.get(), Callback = function(v) setFeature(id, v, true); saveConfig() end })
@@ -3258,6 +3274,10 @@ do
 		saveConfig(); notify("รีเซ็ตเป็นค่าเริ่มต้นแล้ว")
 	end })
 	SysTab:Button({ Title = "ปิดสคริปต์ทั้งหมด (Unload)", Callback = function() Unload() end })
+end)
+if not okTabs then
+	warn(TAG .. "สร้างแท็บไม่สมบูรณ์: " .. tostring(errTabs))
+	fallbackNotify("phm.DevHub Warning", "บางแท็บโหลดไม่สมบูรณ์ ดูรายละเอียดใน Console")
 end
 
 notify(PLATFORM_DETAIL .. " | " .. EXECUTOR .. " | v3.5 โหลดสำเร็จ")
