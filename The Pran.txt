@@ -6,7 +6,7 @@
 	- บันทึก/โหลด Config ครบทุกการตั้งค่า (Settings, Keys, ItemColors, CustomNames)
 	- เพิ่ม Custom Keybind ครบทุกปุ่ม + ปุ่มล็อก Aimbot บน PC
 	- ปรับโฉม ESP Billboard UI ใหม่แบบ Minimal Floating (ลดความรกตา อ่านง่าย สวยงาม)
-	- เพิ่มเสียงแจ้งเตือนบอสเกิดเฉพาะตัว + Fade Out สมูต + ปรับ % ความดังและเปิด/ปิดรายตัวได้ + รองรับ Kong (ผีนายขนมต้ม)
+	- เพิ่มเสียงแจ้งเตือนบอสเกิดเฉพาะตัว + Fade Out สมูต + ปรับ % ความดังและเปิด/ปิดรายตัวได้ + รองรับ Kong (ผีนายขนมต้ม) + GiftBox ESP
 ]]
 
 local Players = game:GetService("Players")
@@ -287,12 +287,17 @@ end
 
 -- ==================== ESP: TARGET DEFINITIONS ====================
 local AREA_DEFS = {
-	{ item = "FireBox",    path = { "UpTreeFireBox" },            name = "ที่ปิ้ง (FireBox)",        color = Color3.fromRGB(255, 170, 0) },
-	{ item = "CraftTable", path = { "HunterCamp", "HP_Table" },   name = "โต๊ะคราฟ (Craft Table)",   color = Color3.fromRGB(255, 215, 0) },
-	{ item = "SafeTree",   path = { "AcaciaTree_Old Main Tree" }, name = "ห้างปลอดภัย (Safe Tree)", color = Color3.fromRGB(80, 255, 140) },
-	{ item = "Ladder",     path = { "UpTree", "TP_Ladder" },      name = "บันไดขึ้นห้าง (Ladder)",   color = Color3.fromRGB(120, 220, 255) },
-	{ item = "DigSite",    path = { "DigSite" },                  name = "สมบัติ (DigSite)",          color = Color3.fromRGB(255, 210, 60), multi = true },
-	{ item = "BossSpawn",  path = { "TakhianSite", "SpiritHouse_A" }, name = "ที่เสกบอส (Spirit House)", color = Color3.fromRGB(255, 70, 200) },
+	{ item = "FireBox",         path = { "UpTreeFireBox" },               name = "ที่ปิ้ง (FireBox)",             color = Color3.fromRGB(255, 170, 0) },
+	{ item = "CraftTable",      path = { "HunterCamp", "HP_Table" },      name = "โต๊ะคราฟ (Craft Table)",        color = Color3.fromRGB(255, 215, 0) },
+	{ item = "SafeTree",        path = { "AcaciaTree_Old Main Tree" },    name = "ห้างปลอดภัย (Safe Tree)",      color = Color3.fromRGB(80, 255, 140) },
+	{ item = "Ladder",          path = { "UpTree", "TP_Ladder" },         name = "บันไดขึ้นห้าง (Ladder)",        color = Color3.fromRGB(120, 220, 255) },
+	{ item = "DigSite",         path = { "DigSite" },                     name = "สมบัติ (DigSite)",               color = Color3.fromRGB(255, 210, 60), multi = true },
+	{ item = "BossSpawn",       path = { "TakhianSite", "SpiritHouse_A" }, name = "ที่เสกบอส (Spirit House)",     color = Color3.fromRGB(255, 70, 200) },
+	{ item = "GiftBox_Emerald", path = { "GiftBox_Emerald" },             name = "กล่องของขวัญ (Emerald)",       color = Color3.fromRGB(50, 255, 140), multi = true },
+	{ item = "GiftBox_Pink",    path = { "GiftBox_Pink" },                name = "กล่องของขวัญ (Pink)",          color = Color3.fromRGB(255, 110, 200), multi = true },
+	{ item = "GiftBox_Purple",  path = { "GiftBox_Purple" },              name = "กล่องของขวัญ (Purple)",        color = Color3.fromRGB(175, 80, 255), multi = true },
+	{ item = "GiftBox_Red",     path = { "GiftBox_Red" },                 name = "กล่องของขวัญ (Red)",           color = Color3.fromRGB(255, 65, 65), multi = true },
+       	{ item = "GiftBox_Forest",  path = { "GiftBox_Forest" },              name = "กล่องของขวัญ (Forest)",        color = Color3.fromRGB(90, 220, 120), multi = true },
 }
 
 local ORE_DEFS = {
