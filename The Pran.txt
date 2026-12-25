@@ -6,7 +6,7 @@
 	- บันทึก/โหลด Config ครบทุกการตั้งค่า (Settings, Keys, ItemColors, CustomNames)
 	- เพิ่ม Custom Keybind ครบทุกปุ่ม + ปุ่มล็อก Aimbot บน PC
 	- ปรับโฉม ESP Billboard UI ใหม่แบบ Minimal Floating (ลดความรกตา อ่านง่าย สวยงาม)
-	- เพิ่มเสียงแจ้งเตือนบอสเกิดเฉพาะตัว + Fade Out สมูต + ปรับ % ความดังและเปิด/ปิดรายตัวได้
+	- เพิ่มเสียงแจ้งเตือนบอสเกิดเฉพาะตัว + Fade Out สมูต + ปรับ % ความดังและเปิด/ปิดรายตัวได้ + รองรับ Kong (ผีนายขนมต้ม)
 ]]
 
 local Players = game:GetService("Players")
@@ -313,6 +313,7 @@ local BOSS_DEFS = {
 BOSS_DEFS[#BOSS_DEFS + 1] = { item = "Pop", kw = "pop_goon", label = "ผียายสปีด (Pop_Goon)", color = Color3.fromRGB(170, 255, 60) }
 BOSS_DEFS[#BOSS_DEFS + 1] = { item = "PopGhost", kw = "pop", label = "ผีปอป (Pop)", color = Color3.fromRGB(255, 80, 140) }
 BOSS_DEFS[#BOSS_DEFS + 1] = { item = "WanderingNadia", kw = "wanderingnadia", label = "ผียายสปีด(ร่างปลอม)", color = Color3.fromRGB(200, 255, 90) }
+BOSS_DEFS[#BOSS_DEFS + 1] = { item = "NaiKhanomTom", kw = "kong", label = "ผีนายขนมต้ม (Kong)", color = Color3.fromRGB(255, 165, 40) }
 
 local function popModels()
 	local ghosts = Workspace:FindFirstChild("Ghosts")
@@ -1481,7 +1482,7 @@ do
 		end
 		if ckey == "GiantSpirit" or ckey == "Spirit" or ckey == "Zombie" or ckey == "Krasue"
 			or ckey == "Krahang" or ckey == "Preta" or ckey == "Tiger" or ckey == "Saming"
-			or ckey == "Pop" or ckey == "PopGhost" or ckey == "WanderingNadia" or ckey == "BossGeneric" then
+			or ckey == "Pop" or ckey == "PopGhost" or ckey == "WanderingNadia" or ckey == "NaiKhanomTom" or ckey == "BossGeneric" then
 			return "Ghosts"
 		end
 		return nil
@@ -2217,7 +2218,7 @@ do
 		Pop = "rbxassetid://86527807079252",
 		PopGhost = "rbxassetid://132560717714270",
 		WanderingNadia = "rbxassetid://103702724347967",
-		NaiKhanomTom = "rbxassetid://116747497067819", -- รอเพิ่ม path ใน BOSS_DEFS
+		NaiKhanomTom = "rbxassetid://116747497067819",
 	}
 	local activeBossSound = nil
 
@@ -3293,7 +3294,7 @@ local okTabs, errTabs = pcall(function()
 		{ "Pop", "เสียง: ผียายสปีด (Pop_Goon)" },
 		{ "PopGhost", "เสียง: ผีปอป (Pop)" },
 		{ "WanderingNadia", "เสียง: ผียายสปีด(ร่างปลอม)" },
-		{ "NaiKhanomTom", "เสียง: ผีนายขนมต้ม (รอ Path)" },
+		{ "NaiKhanomTom", "เสียง: ผีนายขนมต้ม (Kong)" },
 	}
 	for _, b in ipairs(bossSoundLabels) do
 		simpleToggle(MoreTab, b[2], Settings.More.BossSoundItems, b[1])
