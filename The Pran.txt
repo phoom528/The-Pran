@@ -1935,12 +1935,17 @@ local function axeAuraStep()
 	task.spawn(function()
 		pcall(function() axeThrow:FireServer("Cast") end)
 		task.wait(1.25)
-		if not Unloaded and Settings.AxeAura.Enabled and bestPart.Parent then
+		local hum = bestPart.Parent and (bestPart.Parent:FindFirstChildOfClass("Humanoid") or bestPart.Parent:FindFirstChildWhichIsA("Humanoid", true))
+		if not Unloaded and Settings.AxeAura.Enabled and bestPart.Parent and hum and hum.Health > 0 then
 			local _, r2 = getCharHumanoid()
 			if r2 then
 				local dir = (bestPart.Position - r2.Position).Unit
 				pcall(function() axeThrow:FireServer("Throw", dir) end)
+			else
+				AxeFlying = false
 			end
+		else
+			AxeFlying = false
 		end
 		AxeCasting = false
 	end)
@@ -2631,9 +2636,17 @@ do
 		}, "\n")
 	end
 
+	local function allCategoriesOn()
+		for _, c in ipairs(DBG_CATS) do
+			if not Debug.filter[c] then return false end
+		end
+		return true
+	end
+
 	local function updateChipColors()
+		local allOn = allCategoriesOn()
 		for cat, btn in pairs(chipBtns) do
-			local on = (cat == "ALL" and Debug.filter.SYS) or (cat ~= "ALL" and Debug.filter[cat])
+			local on = (cat == "ALL" and allOn) or (cat ~= "ALL" and Debug.filter[cat])
 			btn.BackgroundColor3 = on and Color3.fromRGB(55, 85, 130) or Color3.fromRGB(35, 35, 45)
 			btn.TextColor3 = on and Color3.new(1, 1, 1) or Color3.fromRGB(140, 145, 160)
 		end
@@ -2725,8 +2738,12 @@ do
 		mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 3) }, chipFrame)
 		local function addChip(label, cat)
 			chipBtns[cat] = mkBtn(chipFrame, label, 14 + #label * 7, function()
-				if cat == "ALL" then local on = not Debug.filter.SYS; for _, c in ipairs(DBG_CATS) do Debug.filter[c] = on end
-				else Debug.filter[cat] = not Debug.filter[cat] end
+				if cat == "ALL" then
+					local on = not allCategoriesOn()
+					for _, c in ipairs(DBG_CATS) do Debug.filter[c] = on end
+				else
+					Debug.filter[cat] = not Debug.filter[cat]
+				end
 				updateChipColors()
 				refreshFilter()
 			end)
@@ -3075,7 +3092,7 @@ do
 	local FarmTab = Window:Tab({ Title = "Farm", Icon = "swords" })
 	FarmTab:Section({ Title = "Kill Aura (ถือมีดเข้าใกล้แล้วตีอัตโนมัติ)" })
 	featureToggle(FarmTab, "KillAura", "เปิด Kill Aura")
-	addSlider(FarmTab, "ระยะ Kill Aura (studs)", 5, 50, 1, Settings.KillAura, "Range")
+	addSlider(FarmTab, "ระยะ Kill Aura (studs)", 5, 300, 1, Settings.KillAura, "Range")
 	addSlider(FarmTab, "ความเร็วในการตี (วินาที)", 0.05, 1, 0.05, Settings.KillAura, "Delay")
 	pcall(function()
 		FarmTab:Dropdown({
