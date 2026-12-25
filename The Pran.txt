@@ -6,6 +6,7 @@
 	- บันทึก/โหลด Config ครบทุกการตั้งค่า (Settings, Keys, ItemColors, CustomNames)
 	- เพิ่ม Custom Keybind ครบทุกปุ่ม + ปุ่มล็อก Aimbot บน PC
 	- ปรับโฉม ESP Billboard UI ใหม่แบบ Minimal Floating (ลดความรกตา อ่านง่าย สวยงาม)
+	- เพิ่มเสียงแจ้งเตือนบอสเกิดเฉพาะตัว + Fade Out สมูต + ปรับ % ความดังและเปิด/ปิดรายตัวได้
 ]]
 
 local Players = game:GetService("Players")
@@ -460,6 +461,19 @@ local Settings = {
 		Circle = false, Spirit = false, Portal = false,
 		CircleStyle = "รูนคลาสสิก", CircleColor = "ตามโหมด", CircleMotion = "หมุนสวนกัน", CircleSize = 5,
 		SpiritStyle = "ดวงแก้ว", SpiritColor = "ฟ้าคราม", SpiritMotion = "ลอยข้างไหล่",
+		BossSound = true,
+		BossSoundVolume = 80,
+		BossSoundItems = {
+			Preta = true,
+			Tiger = true,
+			Saming = true,
+			Krasue = true,
+			Krahang = true,
+			Pop = true,
+			PopGhost = true,
+			WanderingNadia = true,
+			NaiKhanomTom = true,
+		},
 	},
 	NoFallDebug = false,
 	Misc = { Fullbright = false, NoFog = false, InstantPrompt = false, AutoHeal = false, AutoHealHP = 70 },
@@ -2188,10 +2202,62 @@ local More = {
 }
 do
 	local TweenService = game:GetService("TweenService")
+	local SoundService = game:GetService("SoundService")
 	local rgb = Color3.fromRGB
 	local CYAN, PURPLE, GOLD, WHITE = rgb(70, 225, 255), rgb(175, 90, 255), rgb(255, 200, 70), rgb(255, 255, 255)
 	local PALETTE = { ["ฟ้าคราม"] = CYAN, ["ม่วง"] = PURPLE, ["ทอง"] = GOLD, ["แดงเลือด"] = rgb(255, 50, 60),
 		["เขียวมรกต"] = rgb(50, 255, 160), ["ชมพู"] = rgb(255, 100, 200) }
+
+	local BOSS_SOUNDS = {
+		Preta = "rbxassetid://84659286177563",
+		Tiger = "rbxassetid://128867987646965",
+		Saming = "rbxassetid://9120048710",
+		Krasue = "rbxassetid://114658823514787",
+		Krahang = "rbxassetid://136401198004658",
+		Pop = "rbxassetid://86527807079252",
+		PopGhost = "rbxassetid://132560717714270",
+		WanderingNadia = "rbxassetid://103702724347967",
+		NaiKhanomTom = "rbxassetid://116747497067819", -- รอเพิ่ม path ใน BOSS_DEFS
+	}
+	local activeBossSound = nil
+
+	local function stopBossSound()
+		if activeBossSound then
+			pcall(function() activeBossSound:Stop(); activeBossSound:Destroy() end)
+			activeBossSound = nil
+		end
+	end
+
+	local function playBossSound(bossItem)
+		local M = Settings.More
+		if not M.BossSound then return end
+		if bossItem and M.BossSoundItems and M.BossSoundItems[bossItem] == false then return end
+		local id = BOSS_SOUNDS[bossItem]
+		if not id or id == "" then return end
+
+		stopBossSound()
+		pcall(function()
+			local s = Instance.new("Sound")
+			s.Name = "phm_BossAlertSound"
+			s.SoundId = id
+			local vol = math.clamp((M.BossSoundVolume or 80) / 100, 0, 1) * 1.5
+			s.Volume = vol
+			s.Parent = SoundService
+			activeBossSound = s
+			s:Play()
+
+			-- ค่อยๆ เบาเสียงลงจนหายในช่วง 1.6 วินาทีสุดท้าย (4.2s -> 5.8s) พร้อมประกาศบอส
+			task.delay(4.2, function()
+				if activeBossSound == s and s.Parent then
+					TweenService:Create(s, TweenInfo.new(1.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Volume = 0 }):Play()
+				end
+			end)
+			task.delay(5.9, function()
+				if activeBossSound == s then activeBossSound = nil end
+				if s and s.Parent then pcall(function() s:Stop(); s:Destroy() end) end
+			end)
+		end)
+	end
 
 	local function colorOf(name, t, shift)
 		if name == "รุ้ง" then return Color3.fromHSV((t * 0.12 + (shift or 0)) % 1, 0.75, 1) end
@@ -2519,7 +2585,9 @@ do
 		portalBusy = true
 		task.spawn(function()
 			while #queue > 0 and not Unloaded and Settings.More.Portal do
-				safeRun("portal", playPortal, table.remove(queue, 1))
+				local item = table.remove(queue, 1)
+				playBossSound(item.item)
+				safeRun("portal", playPortal, item)
 				if portalGui then portalGui:Destroy(); portalGui = nil end
 			end
 			table.clear(queue)
@@ -2527,14 +2595,14 @@ do
 		end)
 	end
 
-	-- ---------- ตรวจจับเฉพาะผีบอสเกิด ----------
+	-- ---------- ตรวจจับผีบอส + เสือปกติเกิด ----------
 	local seen = setmetatable({}, { __mode = "k" })
 	local lastByName, primed = {}, false
 
 	local function matchDef(name)
 		local lower = string.lower(name)
 		for _, def in ipairs(BOSS_DEFS) do
-			if def.item ~= "Tiger" and string.find(lower, def.kw, 1, true) then return def end
+			if string.find(lower, def.kw, 1, true) then return def end
 		end
 		return nil
 	end
@@ -2554,8 +2622,12 @@ do
 		guide = { inst = inst, started = now }
 		local _, root = getCharHumanoid()
 		local ok, cf = pcall(function() return inst:GetPivot() end)
-		announce({ label = label, color = def and def.color or DefaultColorOf.BossGeneric,
-			distance = root and ok and math.floor((cf.Position - root.Position).Magnitude) or nil })
+		announce({
+			item = def and def.item or nil,
+			label = label,
+			color = def and def.color or DefaultColorOf.BossGeneric,
+			distance = root and ok and math.floor((cf.Position - root.Position).Magnitude) or nil,
+		})
 	end
 	local function scanBosses()
 		local ghosts = Workspace:FindFirstChild("Ghosts")
@@ -2566,7 +2638,10 @@ do
 		consider(Workspace:FindFirstChild("Preta"), matchDef("preta"))
 		consider(Workspace:FindFirstChild("WanderingNadia"), matchDef("wanderingnadia"))
 		local beasts = Workspace:FindFirstChild("Beasts")
-		if beasts then consider(beasts:FindFirstChild("SueaSaming"), matchDef("saming")) end
+		if beasts then
+			consider(beasts:FindFirstChild("Tiger"), matchDef("tiger"))
+			consider(beasts:FindFirstChild("SueaSaming"), matchDef("saming"))
+		end
 		for _, m in ipairs(popModels()) do consider(m, matchDef("pop_goon")) end
 		primed = true
 	end
@@ -2582,7 +2657,7 @@ do
 			guide = { inst = mark, started = os.clock() }
 			task.delay(7, function() mark:Destroy() end)
 		end
-		announce({ label = "ผียายสปีด (ทดสอบ)", color = DefaultColorOf.Pop, distance = 60 })
+		announce({ item = "Pop", label = "ผียายสปีด (ทดสอบ)", color = DefaultColorOf.Pop, distance = 60 })
 	end
 
 	local clock, scanAcc = 0, 1
@@ -2596,7 +2671,7 @@ do
 	end)
 
 	function More.shutdown()
-		destroyCircle(); destroySpirit()
+		destroyCircle(); destroySpirit(); stopBossSound()
 		table.clear(queue)
 		if portalGui then portalGui:Destroy(); portalGui = nil end
 	end
@@ -2780,7 +2855,7 @@ do
 		mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4) }, bottom)
 		mkBtn(bottom, "Copy All", 76, function() DebugUI.copyAll() end); mkBtn(bottom, "Clear", 52, function() DebugUI.clear() end)
 		autoBtn = mkBtn(bottom, "Auto: ON", 72, function() autoScroll = not autoScroll; autoBtn.Text = autoScroll and "Auto: ON" or "Auto: OFF" end)
-		searchBox = mk("TextBox", { Size = UDim2.new(1, -216, 0, 22), BackgroundColor3 = Color3.fromRGB(30, 30, 40), PlaceholderText = "ค้นหา Log...", Text = "", Font = Enum.Font.Gotham, TextSize = 12, TextColor3.new(1, 1, 1), ClearTextOnFocus = false }, bottom); corner(searchBox, 5)
+		searchBox = mk("TextBox", { Size = UDim2.new(1, -216, 0, 22), BackgroundColor3 = Color3.fromRGB(30, 30, 40), PlaceholderText = "ค้นหา Log...", Text = "", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = Color3.new(1, 1, 1), ClearTextOnFocus = false }, bottom); corner(searchBox, 5)
 		searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 			Debug.search = string.lower(searchBox.Text)
 			refreshFilter()
@@ -3179,7 +3254,7 @@ local okTabs, errTabs = pcall(function()
 	MiscTab:Button({ Title = "กดปั้มยาทันที (BandageSelfHeal)", Callback = fireBandageHeal })
 	featureToggle(MiscTab, "AntiAFK", "Anti-AFK")
 
-	-- More: เอฟเฟกต์ไซไฟแฟนตาซี
+	-- More: เอฟเฟกต์ไซไฟแฟนตาซี + เสียงแจ้งเตือนบอส
 	local MoreTab = Window:Tab({ Title = "More", Icon = "sparkles" })
 	local function pick(title, values, key)
 		pcall(function()
@@ -3206,6 +3281,23 @@ local okTabs, errTabs = pcall(function()
 	MoreTab:Section({ Title = "แจ้งเตือนผีบอสเกิด" })
 	simpleToggle(MoreTab, "เปิดแจ้งเตือนรอยแยกมิติ", Settings.More, "Portal")
 	MoreTab:Button({ Title = "ทดสอบแจ้งเตือนบอส", Callback = function() More.test() end })
+	MoreTab:Section({ Title = "เสียงแจ้งเตือนบอส" })
+	simpleToggle(MoreTab, "เปิดเสียงแจ้งเตือนบอส", Settings.More, "BossSound")
+	addSlider(MoreTab, "ความดังเสียงแจ้งเตือน (%)", 0, 100, 5, Settings.More, "BossSoundVolume")
+	local bossSoundLabels = {
+		{ "Preta", "เสียง: เปรต (Preta)" },
+		{ "Tiger", "เสียง: เสือ (Tiger)" },
+		{ "Saming", "เสียง: เสือสมิง (Saming)" },
+		{ "Krasue", "เสียง: กระสือ (Krasue)" },
+		{ "Krahang", "เสียง: กระหัง (Krahang)" },
+		{ "Pop", "เสียง: ผียายสปีด (Pop_Goon)" },
+		{ "PopGhost", "เสียง: ผีปอป (Pop)" },
+		{ "WanderingNadia", "เสียง: ผียายสปีด(ร่างปลอม)" },
+		{ "NaiKhanomTom", "เสียง: ผีนายขนมต้ม (รอ Path)" },
+	}
+	for _, b in ipairs(bossSoundLabels) do
+		simpleToggle(MoreTab, b[2], Settings.More.BossSoundItems, b[1])
+	end
 
 	-- 9. All DeBug
 	local DebugTab = Window:Tab({ Title = "All DeBug", Icon = "bug" })
